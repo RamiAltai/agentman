@@ -303,13 +303,13 @@ re-fetches and re-renders (`onEvent`). The graph overlay uses its own debounced 
 - **`api(method, path, body)`** — `fetch` wrapper; always sends `X-Agent: human`; throws on non-2xx
   with the server's `error` field.
 - **Scope params** — `viewParams()` (Phase R) is the single source of the scope query for board,
-  feed, and stream calls: a single selected project always wins (`?project=`); otherwise a
+  and feed calls: a single selected project always wins (`?project=`); otherwise a
   **category view** scopes to its category (`?category=<activeCategory>`); the `#/all` view and the
   overview's global feed are unscoped. `qstr()` and `loadOlderActivity` both apply it.
-- **SSE** — `connect()` opens `EventSource('/api/stream?since=<cursor>')`, with `&project=<slug>` OR
-  `&category=<slug>` appended by `qstr()` per `viewParams()` (single project → `project`; otherwise
-  a category board → `category`; `#/all`/overview → unfiltered, filtered client-side via
-  `selected.has(t.project)`). The stream is **re-opened on every view change** (`applyView` calls
+- **SSE** — `connect()` opens `EventSource('/api/stream?since=<cursor>')`, with
+  `&category=<slug>` on a category board. With one project selected it is **not** narrowed: a card
+  there can wait on a task in another project (ADR-034), so `onEvent` reloads the board for such
+  events but keeps them out of the project's feed. The stream is **re-opened on every view change** (`applyView` calls
   `connect()` after loading), so the live scope always matches the view. `onmessage` → `onEvent`;
   a `reset` event (the server's answer to a cursor past the log's end) sets `cursor = 0` and
   reloads over REST (`resyncNow()`);

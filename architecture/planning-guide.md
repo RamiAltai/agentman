@@ -42,9 +42,8 @@ Flag the change if it touches any of these invariants:
 - [ ] Scope enforcement: every new or changed handler resolves the caller's scope with `scopeOf` and
   gates with the matching `check*` / `narrowScope` / `unscopedGuard` helper (`server.go`); a
   deliberately unscoped read goes on the `security.md` Known coverage gaps list.
-- [ ] task→project and project→category stay immutable — the scope pre-checks run outside the store
-  tx and are sound only because of that (`PatchTask` / `PatchProject` scope notes). A move feature
-  must move the scope check inside the tx.
+- [ ] Every mutation of an existing task goes through `publishTask` (tasks can change project), and
+  project→category stays immutable (`PatchTask` / `PatchProject` scope notes).
 - [ ] The proposals carve-out (`s.proposals`, `isProposals` / `isProposalsPair`) stays consistent
   across every check site that uses it (`checkTaskRead`, `checkComment`, `checkCreate`,
   `checkProjectRead`, `narrowScope`).

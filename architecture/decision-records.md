@@ -1347,6 +1347,31 @@ record instead.
   `cmd/am/db.go` (`validateImportCandidate`); `cmd/am/identity.go` (`readIdentityFile`);
   `cmd/am/schema_test.go` (replaces `migrate_test.go`); commit `0f493c9`.
 
+### ADR-034: Tasks can move between projects of one category
+- Status: Active
+- Context: one project had collected work for many topics. Splitting it meant recreating tasks, which
+  loses their ids and leaves their comments behind.
+- Decision:
+  1. `am move <id...> -p <project>` / `POST /api/tasks/{id}/move` changes `project_id`, assigns the
+     target's next `ref`, and drops a leading `<old slug>: ` from the title. Nothing else changes;
+     `updated_at` stays, because a move is bookkeeping.
+  2. **Same category only.** Linked tasks then always share a category, and no confidentiality or
+     proposals boundary is crossed.
+  3. **Edges are kept** even when they now link two projects; `AddDep` still refuses to create one.
+     Amends ADR-020 point 2. A project-scoped reader sees the linked id, project and status, not
+     its title.
+  4. **Scope checks are repeated under `commitMu`** (`publishTask`) instead of moving into each store
+     tx: one place, and a move holds the same lock. Amends ADR-027 point 2.
+  5. **Live views are not narrowed to one project** (dashboard stream, `am wait --ready -p`): a task
+     can become ready because a prerequisite closed in another project. The dashboard keeps such
+     events out of the project's feed.
+  6. **Two events**, `task.moved_out` and `task.moved_in`, one per project, so live viewers filtered
+     to either project update. The catalog grows to 23 kinds.
+- Not done: moving from the dashboard, and adding links across projects.
+- Known limit: the per-project graph names the number of prerequisites elsewhere but draws none.
+- Evidence: `cmd/am/store.go MoveTask`; `cmd/am/server.go handleMoveTask, publishTask, redactDeps`;
+  `cmd/am/move_test.go`.
+
 ## Inferred Decisions
 
 ### IADR-001: SSE chosen over WebSockets

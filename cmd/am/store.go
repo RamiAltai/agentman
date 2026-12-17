@@ -1514,11 +1514,11 @@ func (s *Store) CreateTask(in CreateTaskInput) (*Task, *Event, error) {
 
 // PatchTask applies allowed field changes and records a single event.
 //
-// Scope note: the handler's scope pre-check (checkTaskMut) runs OUTSIDE this
-// transaction. That is sound only because a task's project (and a project's
-// category) is immutable today and task ids are never reused (AUTOINCREMENT),
-// so the checked id is this task or a 404 — if a
-// task/project move feature ever ships, the scope check must move inside this tx.
+// Scope note: the scope check runs outside this transaction. A task can change
+// project (MoveTask), so the server repeats the check under commitMu right
+// before every task mutation (publishTask), and MoveTask runs under the same
+// lock. A project's category is immutable and task ids are never reused
+// (AUTOINCREMENT).
 func (s *Store) PatchTask(id int64, patch map[string]any, actor string) (*Task, *Event, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1994,6 +1994,84 @@ func (s *Store) DeleteComment(taskID, commentID int64, actor string) (*Event, er
 		return nil, err
 	}
 	return ev, tx.Commit()
+}
+
+// MoveTask moves a task to another project of the SAME category. The id, body,
+// status, assignee, timestamps, comments, history, labels, meta and dependency
+// edges stay; only the project and the per-project ref change, plus a leading
+// "<old slug>: " on the title, which would name the wrong board afterwards.
+// updated_at is not bumped: a move is bookkeeping, not work on the task.
+//
+// Edges are kept even when they now cross projects; AddDep still refuses to
+// create one that does. One event is recorded under each project, so viewers
+// filtered to either see the card leave or arrive. Already there → no events.
+func (s *Store) MoveTask(id int64, slug, actor string) (*Task, []*Event, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	cur, err := s.getTaskTx(tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	var from, to struct {
+		id, cat          int64
+		slug             string
+		archived, catArc bool
+	}
+	const q = `SELECT p.id,p.category_id,p.slug,p.archived_at IS NOT NULL,c.archived_at IS NOT NULL
+	       FROM projects p JOIN categories c ON c.id=p.category_id WHERE `
+	if err := tx.QueryRow(q+"p.id=?", cur.ProjectID).
+		Scan(&from.id, &from.cat, &from.slug, &from.archived, &from.catArc); err != nil {
+		return nil, nil, err
+	}
+	err = tx.QueryRow(q+"p.slug=?", slug).Scan(&to.id, &to.cat, &to.slug, &to.archived, &to.catArc)
+	if err == sql.ErrNoRows {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if to.id == from.id {
+		return cur, nil, tx.Commit()
+	}
+	if to.cat != from.cat {
+		return nil, nil, fmt.Errorf("%w: a task can only move within its category", ErrValidation)
+	}
+	if to.archived {
+		return nil, nil, ErrProjectArchived
+	}
+	if to.catArc {
+		return nil, nil, ErrCategoryArchived
+	}
+	var ref int64
+	if err := tx.QueryRow("SELECT COALESCE(MAX(ref),0)+1 FROM tasks WHERE project_id=?", to.id).Scan(&ref); err != nil {
+		return nil, nil, err
+	}
+	// The old ref goes into the history: text elsewhere may still say <from>-<ref>.
+	data := map[string]any{"from": from.slug, "to": to.slug, "ref": []any{cur.Ref, ref}}
+	title := cur.Title
+	if t, ok := strings.CutPrefix(title, from.slug+": "); ok && strings.TrimSpace(t) != "" {
+		title = t
+		data["title"] = []any{cur.Title, title}
+	}
+	if _, err := tx.Exec("UPDATE tasks SET project_id=?, ref=?, title=? WHERE id=?", to.id, ref, title, id); err != nil {
+		return nil, nil, err
+	}
+	out, err := insertEvent(tx, from.id, id, actorOr(actor), "task.moved_out", data)
+	if err != nil {
+		return nil, nil, err
+	}
+	in, err := insertEvent(tx, to.id, id, actorOr(actor), "task.moved_in", data)
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := s.getTaskTx(tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t, []*Event{out, in}, tx.Commit()
 }
 
 // DeleteProject hard-deletes a project (and its tasks+comments via FK cascade)

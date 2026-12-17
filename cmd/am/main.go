@@ -45,6 +45,7 @@ var clientCmds = map[string]func(*Client, Args){
 	"wait":       cmdWait,
 	"status":     cmdStatus,
 	"assign":     cmdAssign,
+	"move":       cmdMove,
 	"note":       cmdNote,
 	"comment":    cmdNote,
 	"edit":       cmdEdit,
@@ -222,6 +223,7 @@ func usage() {
   am wait <id> --done | am wait --ready [-p P] [-c CAT] [--meta KEY] [--timeout D]   block until done / a ready task exists (exit 7 on timeout)
   am status <id...> <todo|doing|blocked|done> change status (multiple ids allowed)
   am assign <id...> <agent|me|->              reassign ("-" = unassign; multiple ids allowed)
+  am move <id...> -p <project>                move to another project of the same category (multiple ids allowed; id, comments, history and links stay)
   am note <id> "text"                         add a comment
   am edit <id> [--title T] [--body B] [--priority N] [--meta k=v]...   (--meta is repeatable; --meta k= removes the key)
   am drop <id>                                release back to todo

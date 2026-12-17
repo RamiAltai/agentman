@@ -56,8 +56,8 @@ Evidence:
 - **Scoped agent identity & enforcement** (Phase Q): an agent can be confined to a category
   (default) or one project (`am init <tasktype> -c CAT [-p PROJ]`). The scope rides as the
   `X-Agent-Scope` header and the server enforces it on every mutation and on named reads — the
-  hierarchy is the enforcement axis (`task→project→category` immutability makes the check sound
-  outside the store tx). Out of scope → `403 out_of_scope` → CLI exit 8; unfiltered lists are
+  hierarchy is the enforcement axis (a task can move between projects of a category, so task checks
+  are repeated under the commit lock). Out of scope → `403 out_of_scope` → CLI exit 8; unfiltered lists are
   silently narrowed; any agent may still file into a **proposals** project (default `meta/proposals`).
   The `X-Agent-Scope` header on its own is a client-asserted label (accident prevention, not auth);
   Phase S scope tokens (below) make the scope server-enforced; `tasks.created_by`

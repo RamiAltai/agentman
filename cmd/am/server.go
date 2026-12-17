@@ -53,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.handlePatchTask)
 	mux.HandleFunc("POST /api/tasks/next", s.handleNext)
 	mux.HandleFunc("POST /api/tasks/{id}/claim", s.handleClaim)
+	mux.HandleFunc("POST /api/tasks/{id}/move", s.handleMoveTask)
 	mux.HandleFunc("POST /api/tasks/{id}/comments", s.handleComment)
 	mux.HandleFunc("POST /api/tasks/{id}/deps", s.handleAddDep)
 	mux.HandleFunc("DELETE /api/tasks/{id}/deps/{depId}", s.handleRemoveDep)
@@ -397,7 +398,8 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddDep(w http.ResponseWriter, r *http.Request) {
 	// One check on the dependent task suffices: the store's same-project rule
-	// already forces the prereq into the same (in-scope) project.
+	// already forces the prereq into the same (in-scope) project, and
+	// publishTask repeats the check in case the task moved meanwhile.
 	taskID, ok := s.mutableTask(w, r)
 	if !ok {
 		return
@@ -425,7 +427,7 @@ func (s *Server) handleAddDep(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.publish(func() (*Event, error) { return s.store.AddDep(taskID, depID, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) { return s.store.AddDep(taskID, depID, actorOf(r)) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -442,7 +444,7 @@ func (s *Server) handleRemoveDep(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.publish(func() (*Event, error) { return s.store.RemoveDep(taskID, depID, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) { return s.store.RemoveDep(taskID, depID, actorOf(r)) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -461,7 +463,7 @@ func (s *Server) handleAddLabel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrValidation)
 		return
 	}
-	if err := s.publish(func() (*Event, error) { return s.store.AddLabel(taskID, in.Label, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) { return s.store.AddLabel(taskID, in.Label, actorOf(r)) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -473,7 +475,7 @@ func (s *Server) handleRemoveLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.publish(func() (*Event, error) {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) {
 		return s.store.RemoveLabel(taskID, r.PathValue("label"), actorOf(r))
 	}); err != nil {
 		writeErr(w, err)
@@ -533,12 +535,18 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	t, err := s.store.GetTask(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// Checked after the read: a task moved out of scope in between is refused
+	// rather than returned.
 	if err := s.checkTaskRead(r, sc, id); err != nil {
 		writeErr(w, err)
 		return
 	}
-	t, err := s.store.GetTask(id)
-	if err != nil {
+	if err := s.redactDeps(sc, t); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -558,7 +566,7 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var t *Task
-	if err := s.publish(func() (ev *Event, err error) {
+	if err := s.publishTask(r, id, s.checkTaskMut, func() (ev *Event, err error) {
 		t, ev, err = s.store.PatchTask(id, patch, actorOf(r))
 		return
 	}); err != nil {
@@ -597,12 +605,48 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		stale = d
 	}
 	var t *Task
-	if err := s.publish(func() (ev *Event, err error) { // idempotent re-claim returns no event
+	if err := s.publishTask(r, id, s.checkTaskMut, func() (ev *Event, err error) { // idempotent re-claim returns no event
 		if stale > 0 {
 			t, ev, err = s.store.StealStaleClaim(id, agent, stale)
 		} else {
 			t, ev, err = s.store.ClaimTask(id, agent)
 		}
+		return
+	}); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+// handleMoveTask moves a task to another project of its category. The caller
+// needs mutation rights on both ends; both checks run under commitMu with the
+// move itself.
+func (s *Server) handleMoveTask(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.mutableTask(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Project string `json:"project"`
+	}
+	if err := decode(r, &in); err != nil || in.Project == "" {
+		writeErr(w, ErrValidation)
+		return
+	}
+	var t *Task
+	if err := s.publishAll(func() (evs []*Event, err error) {
+		sc, err := s.scopeOf(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkTaskMut(r, sc, id); err != nil {
+			return nil, err
+		}
+		if err := s.checkProjectMut(r, sc, in.Project); err != nil {
+			return nil, err
+		}
+		t, evs, err = s.store.MoveTask(id, in.Project, actorOf(r))
 		return
 	}); err != nil {
 		writeErr(w, err)
@@ -673,7 +717,7 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c *Comment
-	if err := s.publish(func() (ev *Event, err error) {
+	if err := s.publishTask(r, id, s.checkComment, func() (ev *Event, err error) {
 		c, ev, err = s.store.AddComment(id, actorOf(r), in.Body)
 		return
 	}); err != nil {
@@ -688,7 +732,7 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.publish(func() (*Event, error) { return s.store.DeleteTask(id, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, id, s.checkTaskMut, func() (*Event, error) { return s.store.DeleteTask(id, actorOf(r)) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -705,7 +749,7 @@ func (s *Server) handleDeleteComment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrNotFound)
 		return
 	}
-	if err := s.publish(func() (*Event, error) { return s.store.DeleteComment(taskID, cid, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) { return s.store.DeleteComment(taskID, cid, actorOf(r)) }); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1007,14 +1051,41 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 // The lock covers only the DB call and the non-blocking Broadcast, never
 // client I/O; writes already serialize on the single DB connection.
 func (s *Server) publish(mutate func() (*Event, error)) error {
+	return s.publishAll(func() ([]*Event, error) {
+		ev, err := mutate()
+		return []*Event{ev}, err
+	})
+}
+
+// publishAll is publish for a mutation that records several events.
+func (s *Server) publishAll(mutate func() ([]*Event, error)) error {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
-	ev, err := mutate()
+	evs, err := mutate()
 	if err != nil {
 		return err
 	}
-	s.hub.Broadcast(ev) // nil-safe: no-op mutations return no event
+	for _, ev := range evs {
+		s.hub.Broadcast(ev) // nil-safe: no-op mutations return no event
+	}
 	return nil
+}
+
+// publishTask is publish for a mutation of an existing task. It repeats the
+// scope check under commitMu, which MoveTask also holds, so a request checked
+// against the task's old project cannot act after the task has moved.
+func (s *Server) publishTask(r *http.Request, id int64,
+	check func(*http.Request, Scope, int64) error, mutate func() (*Event, error)) error {
+	return s.publish(func() (*Event, error) {
+		sc, err := s.scopeOf(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(r, sc, id); err != nil {
+			return nil, err
+		}
+		return mutate()
+	})
 }
 
 func actorOf(r *http.Request) string {
@@ -1080,9 +1151,9 @@ func denyScope(r *http.Request, sc Scope) error {
 
 // checkTaskMut gates every mutation of an existing task (claim/steal, patch,
 // delete, deps, labels, comment deletion). It reads outside the mutation's
-// tx, which relies on task→project and project→category immutability AND on
-// task ids never being reused (AUTOINCREMENT) — see the PatchTask
-// scope note.
+// tx, so publishTask repeats it under commitMu: a task can change project in
+// between. project→category is immutable and task ids are never reused
+// (AUTOINCREMENT) — see the PatchTask scope note.
 func (s *Server) checkTaskMut(r *http.Request, sc Scope, taskID int64) error {
 	if sc.IsZero() {
 		return nil
@@ -1143,6 +1214,28 @@ func (s *Server) checkTaskRead(r *http.Request, sc Scope, taskID int64) error {
 		return nil
 	}
 	return denyScope(r, sc)
+}
+
+// redactDeps hides the titles of linked tasks the caller could not read
+// itself. A move can leave a link between two projects; the id, project and
+// status stay visible, because they explain why a task is blocked. Moves stay
+// within a category, so t's category is also that of every linked task.
+func (s *Server) redactDeps(sc Scope, t *Task) error {
+	if sc.IsZero() {
+		return nil
+	}
+	cat, err := s.store.projectCategory(t.Project)
+	if err != nil {
+		return err
+	}
+	for _, refs := range [][]DepRef{t.DependsOn, t.Blocks} {
+		for i := range refs {
+			if !scopeAllows(sc, cat, refs[i].Project) && !s.isProposalsPair(cat, refs[i].Project) {
+				refs[i].Title = "(outside your scope)"
+			}
+		}
+	}
+	return nil
 }
 
 // checkComment allows commenting in scope, plus the carve-out: a scoped agent

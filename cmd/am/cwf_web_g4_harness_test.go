@@ -352,6 +352,21 @@ await H.settle();
 eq(H.fetchLog.filter((f) => f.path.startsWith("/api/tasks") && f.path.includes("status=todo")).length, 1, "one coalesced board load");
 assert(H.fetchLog.some((f) => f.path.startsWith("/api/tasks") && f.path.includes("project=alpha")), "board load scoped to the selection");
 
+// A status change in another project reloads the board (a card here may wait on
+// it) but stays out of this project's feed and flashes nothing.
+{
+  const saved = projects, rows = feed.children.length;
+  projects = [{ id: 1, slug: "alpha", counts: {} }, { id: 2, slug: "beta", counts: {} }];
+  H.fetchLog.length = 0;
+  onEvent({ id: 12.5, kind: "task.status", task_id: 99, project_id: 2, data: { status: ["todo", "done"] } });
+  eq(feed.children.length, rows, "another project's event is not in the feed");
+  assert(!flashIds.has(99), "another project's task is not flashed");
+  H.runTimers();
+  await H.settle();
+  assert(H.fetchLog.some((f) => f.path.startsWith("/api/tasks") && f.path.includes("project=alpha")), "board reloaded for another project's event");
+  projects = saved;
+}
+
 // task.deleted drops the card.
 tasks.set(7, { id: 7, ref: 7, project: "alpha", status: "todo", title: "x", priority: 2 });
 onEvent({ id: 13, kind: "task.deleted", task_id: 7 });
@@ -363,7 +378,7 @@ let n = H.streams.length;
 onEvent({ id: 14, kind: "project.patched", data: { slug: ["alpha", "alpha2"] } });
 assert(selected.has("alpha2") && !selected.has("alpha"), "rename follows selection");
 eq(H.streams.length, n + 1, "rename reconnects");
-assert(H.streams[n].url.includes("project=alpha2"), "stream scoped to the new slug: " + H.streams[n].url);
+assert(H.streams[n].url.includes("since=14") && !H.streams[n].url.includes("project="), "stream is not narrowed to the project: " + H.streams[n].url);
 // Archiving / deleting the selected project drops it from the selection.
 n = H.streams.length;
 onEvent({ id: 15, kind: "project.archived", data: { slug: "alpha2" } });
