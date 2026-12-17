@@ -364,6 +364,27 @@ assert(H.fetchLog.some((f) => f.path.startsWith("/api/tasks") && f.path.includes
   H.runTimers();
   await H.settle();
   assert(H.fetchLog.some((f) => f.path.startsWith("/api/tasks") && f.path.includes("project=alpha")), "board reloaded for another project's event");
+  // The same on a category board, for a project of another category.
+  selected.clear(); view = "category"; activeCategory = "work";
+  projects[0].category = "work"; projects[1].category = "home";
+  onEvent({ id: 12.6, kind: "task.status", task_id: 99, project_id: 2, data: { status: ["todo", "done"] } });
+  eq(feed.children.length, rows, "another category's event is not in the feed");
+  onEvent({ id: 12.7, kind: "task.status", task_id: 98, project_id: 1, data: { status: ["todo", "done"] } });
+  eq(feed.children.length, rows + 1, "this category's event is");
+  // An event of a project the rail does not list (archived): the feed is reloaded.
+  H.runTimers(); await H.settle(); H.fetchLog.length = 0;
+  onEvent({ id: 12.8, kind: "comment.added", task_id: 97, project_id: 77 });
+  H.runTimers(); await H.settle();
+  assert(H.fetchLog.some((f) => f.path.startsWith("/api/events?tail")), "unknown project reloads the feed");
+  // An open task refreshes when a linked task in another project closes.
+  openTaskId = 5; openLinks = new Set([99]); H.fetchLog.length = 0;
+  onEvent({ id: 12.9, kind: "task.status", task_id: 99, project_id: 2, data: { status: ["todo", "done"] } });
+  H.runTimers(); await H.settle();
+  assert(H.fetchLog.some((f) => f.path === "/api/tasks/5"), "modal refreshed for a linked task");
+  openTaskId = null; openLinks = new Set();
+  feed.replaceChildren(); flashIds.delete(98);
+  H.runTimers(); await H.settle();
+  view = "all"; activeCategory = ""; selected.add("alpha");
   projects = saved;
 }
 

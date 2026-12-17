@@ -241,7 +241,7 @@ identity scope.
   branch would render a literal "null" ref); the project strip reloads on
   `category.archived`/`category.unarchived` so the archive cascade shows live.
   The task modal has a **Dependencies** section: "Depends on" chips with a ✕ remove button, an
-  "Add prerequisite…" dropdown of same-project tasks, and a read-only "Blocks" list. A hard-block
+  "Add prerequisite…" dropdown (this project's tasks, then other projects' open ones), and a read-only "Blocks" list. A hard-block
   409 surfaces the blocking prereq ids and reverts the UI. An editable **Meta** section after
   Labels lists the task's key=value pairs (sorted) with a ✕ to remove each and an add-row to create
   one (`patchMeta` → `PATCH /api/tasks/{id}` `{meta:{…}}`, empty value deletes; ADR-031), and

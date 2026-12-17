@@ -31,6 +31,8 @@ var (
 	ErrProjectArchived  = errors.New("project_archived")
 	ErrCategoryArchived = errors.New("category_archived")
 	ErrOutOfScope       = errors.New("out_of_scope")
+	// ErrConfidentialLink refuses a link between a confidential project and another.
+	ErrConfidentialLink = errors.New("confidential_link")
 	// ErrInvalidToken marks a presented bearer token as unknown or revoked.
 	// It maps to HTTP 401 → CLI exit 9 (a bad credential hard-fails; it is NOT
 	// the exit-8 scope-skip a bulk loop tolerates). Its message is "unauthorized"
@@ -147,12 +149,14 @@ type Project struct {
 }
 
 // DepRef is a lightweight reference to a task used in dependency lists.
+// For a linked task outside the caller's scope only ID and Status are filled.
 type DepRef struct {
-	ID      int64  `json:"id"`
-	Ref     int64  `json:"ref"`
-	Project string `json:"project"`
-	Title   string `json:"title"`
-	Status  string `json:"status"`
+	ID       int64  `json:"id"`
+	Ref      int64  `json:"ref,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Category string `json:"-"` // for the server's scope check
+	Title    string `json:"title,omitempty"`
+	Status   string `json:"status"`
 }
 
 type Task struct {
@@ -858,6 +862,18 @@ func (s *Store) PatchProject(slug string, patch map[string]any, actor string) (*
 			return nil, nil, ErrValidation
 		}
 		if vp != cur.VaultPath {
+			// Links made before the project became confidential would keep showing it.
+			if confidentialPath(vp) {
+				var n int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM task_deps d JOIN tasks a ON a.id=d.task_id
+				       JOIN tasks b ON b.id=d.depends_on_id WHERE a.project_id!=b.project_id AND ?1 IN (a.project_id,b.project_id)`,
+					cur.ID).Scan(&n); err != nil {
+					return nil, nil, err
+				}
+				if n > 0 {
+					return nil, nil, fmt.Errorf("%w: %d links to other projects must be removed before this one is confidential", ErrConfidentialLink, n)
+				}
+			}
 			sets = append(sets, "vault_path=?")
 			args = append(args, nullStr(vp))
 			delta["vault_path"] = []any{nullable(cur.VaultPath), nullable(vp)}
@@ -1284,8 +1300,9 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	}
 
 	// Populate DependsOn (prerequisites of this task).
-	drows, err := tx.Query(`SELECT t.id,t.ref,p.slug,t.title,t.status
+	drows, err := tx.Query(`SELECT t.id,t.ref,p.slug,c.slug,t.title,t.status
 	       FROM task_deps d JOIN tasks t ON t.id=d.depends_on_id JOIN projects p ON p.id=t.project_id
+	       JOIN categories c ON c.id=p.category_id
 	       WHERE d.task_id=? ORDER BY t.id`, id)
 	if err != nil {
 		return nil, err
@@ -1294,7 +1311,7 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	t.DependsOn = []DepRef{}
 	for drows.Next() {
 		var dr DepRef
-		if err := drows.Scan(&dr.ID, &dr.Ref, &dr.Project, &dr.Title, &dr.Status); err != nil {
+		if err := drows.Scan(&dr.ID, &dr.Ref, &dr.Project, &dr.Category, &dr.Title, &dr.Status); err != nil {
 			return nil, err
 		}
 		t.DependsOn = append(t.DependsOn, dr)
@@ -1304,8 +1321,9 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	}
 
 	// Populate Blocks (tasks that depend on this task).
-	brows, err := tx.Query(`SELECT t.id,t.ref,p.slug,t.title,t.status
+	brows, err := tx.Query(`SELECT t.id,t.ref,p.slug,c.slug,t.title,t.status
 	       FROM task_deps d JOIN tasks t ON t.id=d.task_id JOIN projects p ON p.id=t.project_id
+	       JOIN categories c ON c.id=p.category_id
 	       WHERE d.depends_on_id=? ORDER BY t.id`, id)
 	if err != nil {
 		return nil, err
@@ -1314,7 +1332,7 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	t.Blocks = []DepRef{}
 	for brows.Next() {
 		var dr DepRef
-		if err := brows.Scan(&dr.ID, &dr.Ref, &dr.Project, &dr.Title, &dr.Status); err != nil {
+		if err := brows.Scan(&dr.ID, &dr.Ref, &dr.Project, &dr.Category, &dr.Title, &dr.Status); err != nil {
 			return nil, err
 		}
 		t.Blocks = append(t.Blocks, dr)
@@ -1996,15 +2014,36 @@ func (s *Store) DeleteComment(taskID, commentID int64, actor string) (*Event, er
 	return ev, tx.Commit()
 }
 
+// linkedProjects returns the projects of a task's prerequisites and dependents.
+func linkedProjects(q queryer, id int64) ([]int64, error) {
+	rows, err := q.Query(`SELECT DISTINCT t.project_id FROM task_deps d
+	       JOIN tasks t ON t.id=CASE WHEN d.task_id=?1 THEN d.depends_on_id ELSE d.task_id END
+	       WHERE d.task_id=?1 OR d.depends_on_id=?1`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var pid int64
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		ids = append(ids, pid)
+	}
+	return ids, rows.Err()
+}
+
 // MoveTask moves a task to another project of the SAME category. The id, body,
 // status, assignee, timestamps, comments, history, labels, meta and dependency
 // edges stay; only the project and the per-project ref change, plus a leading
 // "<old slug>: " on the title, which would name the wrong board afterwards.
 // updated_at is not bumped: a move is bookkeeping, not work on the task.
 //
-// Edges are kept even when they now cross projects; AddDep still refuses to
-// create one that does. One event is recorded under each project, so viewers
-// filtered to either see the card leave or arrive. Already there → no events.
+// Edges are kept even when they now cross projects, unless that would link a
+// confidential project to another one: then the move is refused. One event is
+// recorded under each project, so viewers filtered to either see the card leave
+// or arrive. Already there → no events.
 func (s *Store) MoveTask(id int64, slug, actor string) (*Task, []*Event, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2044,6 +2083,16 @@ func (s *Store) MoveTask(id int64, slug, actor string) (*Task, []*Event, error) 
 	}
 	if to.catArc {
 		return nil, nil, ErrCategoryArchived
+	}
+	// Every linked task must still be linkable from the new project.
+	linked, err := linkedProjects(tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, pid := range linked {
+		if err := checkLinkable(tx, to.id, pid); err != nil {
+			return nil, nil, err
+		}
 	}
 	var ref int64
 	if err := tx.QueryRow("SELECT COALESCE(MAX(ref),0)+1 FROM tasks WHERE project_id=?", to.id).Scan(&ref); err != nil {
@@ -2114,8 +2163,38 @@ func (s *Store) DeleteProject(slug, category, actor string) (*Event, error) {
 
 // ---------- dependencies ----------
 
-// AddDep records a dependency edge: taskID depends on dependsOnID.
-// Rejects self-deps, cross-project deps, and cycles. Idempotent (duplicate → nil,nil).
+// confidentialProject reports whether a project's vault binding marks it as
+// confidential: a path with a "confidential" directory in it.
+func confidentialProject(q queryer, id int64) (bool, error) {
+	var path string
+	err := q.QueryRow("SELECT COALESCE(vault_path,'') FROM projects WHERE id=?", id).Scan(&path)
+	return confidentialPath(path), err
+}
+
+func confidentialPath(path string) bool {
+	return strings.Contains("/"+strings.ToLower(path)+"/", "/confidential/")
+}
+
+// checkLinkable refuses a link between two projects when either is
+// confidential: the other board would show that its task exists, and to an
+// unscoped reader its title.
+func checkLinkable(q queryer, a, b int64) error {
+	if a == b {
+		return nil
+	}
+	for _, id := range []int64{a, b} {
+		if conf, err := confidentialProject(q, id); err != nil {
+			return err
+		} else if conf {
+			return fmt.Errorf("%w: a confidential project cannot be linked to another project", ErrConfidentialLink)
+		}
+	}
+	return nil
+}
+
+// AddDep records a dependency edge: taskID depends on dependsOnID, which may be
+// in another project unless either is confidential. Rejects self-deps and
+// cycles. Idempotent (duplicate → nil,nil). The event goes to taskID's project.
 func (s *Store) AddDep(taskID, dependsOnID int64, actor string) (*Event, error) {
 	if taskID == dependsOnID {
 		return nil, fmt.Errorf("%w: a task cannot depend on itself", ErrValidation)
@@ -2126,7 +2205,7 @@ func (s *Store) AddDep(taskID, dependsOnID int64, actor string) (*Event, error) 
 	}
 	defer tx.Rollback()
 
-	// Load both tasks to validate existence and same-project constraint.
+	// Load both tasks to validate existence and that the projects may be linked.
 	task, err := s.getTaskTx(tx, taskID)
 	if err != nil {
 		return nil, err
@@ -2135,8 +2214,8 @@ func (s *Store) AddDep(taskID, dependsOnID int64, actor string) (*Event, error) 
 	if err != nil {
 		return nil, err
 	}
-	if task.ProjectID != prereq.ProjectID {
-		return nil, fmt.Errorf("%w: dependencies must be within the same project", ErrValidation)
+	if err := checkLinkable(tx, task.ProjectID, prereq.ProjectID); err != nil {
+		return nil, err
 	}
 
 	// Cycle check: adding taskID→dependsOnID creates a cycle iff taskID is
@@ -2502,15 +2581,15 @@ func (s *Store) RecentEvents(project, category string, limit int) ([]Event, int6
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := s.queryEvents(q+" ORDER BY events.id DESC LIMIT ?", append(args, limit))
+	// The cursor is the log's end, not the last listed event: a filtered view
+	// follows the unfiltered stream, which would otherwise replay everything
+	// since. Read first, so an event landing in between is replayed, not lost.
+	max, err := s.MaxEventID()
 	if err != nil {
 		return nil, 0, err
 	}
-	var max int64
-	if len(out) > 0 {
-		max = out[0].ID // newest first
-	}
-	return out, max, nil
+	out, err := s.queryEvents(q+" ORDER BY events.id DESC LIMIT ?", append(args, limit))
+	return out, max, err
 }
 
 // ---------- project graph ----------

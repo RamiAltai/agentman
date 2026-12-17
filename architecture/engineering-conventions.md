@@ -29,7 +29,7 @@ convention is loose, it's called out.
   and read with `a.all(k)`. A flag is multi OR single (last-wins `Args.flags`), never both.
   Prefer repetition over comma-splitting one value when values are opaque (may contain commas).
   `--meta` is the first multi flag; it has no short alias.
-- Sentinel errors: `ErrNotFound`, `ErrConflict`, `ErrValidation`, `ErrProjectArchived` (→ HTTP 400 `project_archived`), `ErrCategoryArchived` (→ HTTP 400 `category_archived`), `ErrOutOfScope` (→ HTTP 403 `out_of_scope` → CLI exit 8), `ErrInvalidToken` (Phase S; message `unauthorized` → HTTP 401 `unauthorized` → CLI exit 9); typed `*ConflictError{Assignee}`; typed `*BlockedError{OpenPrereqs []int64}` (→ HTTP 409 `{"error":"blocked","open_prereqs":[…]}`); typed `*NotStaleError{Assignee}` (→ HTTP 409 `{"error":"not_stale","assignee":…}`).
+- Sentinel errors: `ErrNotFound`, `ErrConflict`, `ErrValidation`, `ErrProjectArchived` (→ HTTP 400 `project_archived`), `ErrCategoryArchived` (→ HTTP 400 `category_archived`), `ErrConfidentialLink` (→ HTTP 400 `confidential_link`), `ErrOutOfScope` (→ HTTP 403 `out_of_scope` → CLI exit 8), `ErrInvalidToken` (Phase S; message `unauthorized` → HTTP 401 `unauthorized` → CLI exit 9); typed `*ConflictError{Assignee}`; typed `*BlockedError{OpenPrereqs []int64}` (→ HTTP 409 `{"error":"blocked","open_prereqs":[…]}`); typed `*NotStaleError{Assignee}` (→ HTTP 409 `{"error":"not_stale","assignee":…}`).
 - Event kinds: dotted `noun.verb` strings — `task.created`, `task.claimed`, `task.reclaimed`,
   `task.status`, `task.assign`, `task.patched`, `task.deleted`, `task.moved_out`, `task.moved_in`,
   `task.dep_added`,

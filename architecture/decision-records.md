@@ -381,7 +381,7 @@ record instead.
 - Evidence: `.github/workflows/ci.yml`; `known-risks-and-gaps.md` (Phase F notes).
 
 ### ADR-020: Task dependency model — join table, same-project, hard-block on claim/doing/done, derived ready/blocked state (Phase H)
-- Status: Active
+- Status: Active; point 2 (same-project only) superseded by ADR-035
 - Context: Agents need to express sequencing — task B should not be started until task A is done.
   The board had no prerequisite mechanism, so agents either polled manually or relied on out-of-band
   coordination.
@@ -1371,6 +1371,23 @@ record instead.
 - Known limit: the per-project graph names the number of prerequisites elsewhere but draws none.
 - Evidence: `cmd/am/store.go MoveTask`; `cmd/am/server.go handleMoveTask, publishTask, redactDeps`;
   `cmd/am/move_test.go`.
+
+### ADR-035: Dependencies across projects
+- Status: Active. Supersedes ADR-020 point 2; amends ADR-034 points 2, 3 and 5.
+- Context: with one project per small scope, a feature often spans several. Waiting on another
+  project had to be tracked by hand, and the waiting task looked ready.
+- Decision:
+  1. `AddDep` accepts a prerequisite in any project. The caller needs mutation scope on the dependent
+     and read scope on the prerequisite, both checked under `commitMu`.
+  2. A linked task outside the reader's scope shows **only its id and status**: enough to explain a
+     block, without a title or project.
+  3. **Confidential projects are never linked to another project.** The mark is a `confidential`
+     directory in `vault_path`, in any letter case. A move or a path change that would create such a link is refused.
+  4. An open prerequisite in an **archived** project still blocks: hiding a board does not finish
+     its work.
+  5. The dashboard stream is never narrowed; the client keeps other projects' events out of the feed.
+- Evidence: `cmd/am/store.go checkLinkable, AddDep`; `cmd/am/server.go handleAddDep, redactDeps`;
+  `cmd/am/web/app.js inView, renderTaskDeps`; `cmd/am/links_test.go`.
 
 ## Inferred Decisions
 

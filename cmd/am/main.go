@@ -228,7 +228,7 @@ func usage() {
   am edit <id> [--title T] [--body B] [--priority N] [--meta k=v]...   (--meta is repeatable; --meta k= removes the key)
   am drop <id>                                release back to todo
   am rm <id>                                  hard-delete a task (permanent)
-  am dep add <id> <prereq> [prereq…]          add prerequisite(s) to a task
+  am dep add <id> <prereq> [prereq…]          add prerequisite(s) to a task (any project you can read)
   am dep rm <id> <prereq>                     remove a prerequisite
   am label <id> [+l ...] [-l ...]             print / add / remove labels (lowercase a-z 0-9 . _ -)
   am projects [--all]                    list projects (--all includes archived)
