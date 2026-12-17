@@ -497,6 +497,49 @@ eq(p.ids(), "#4", "a confidential task sees its own project only");
 
 // FIND-0387: the edit-project form PATCHes only the changed fields, follows a
 // slug change in the selection and reports a conflict; slugify.
+// The Features view: what each piece is waiting for, progress that counts
+// finished pieces, filters through the board load, and tasks in no feature.
+func TestCwfWebHarnessFeatures(t *testing.T) {
+	cwfWebRunJS(t, `const { eq, assert } = H;
+const p = (id, status, waits, project) => ({ id, status, title: "t" + id, project: project || "alpha", priority: 2, waits_for: waits });
+const feats = [
+  { ...p(1, "todo", [2, 5]), title: "Big", pieces: [p(2, "todo", [3, 4]), p(3, "done"), p(4, "blocked"), p(5, "blocked", [6]), p(6, "doing", [3]), p(7, "todo", [99])] },
+  { ...p(8, "done"), title: "Old", pieces: [p(3, "done")] },
+  { ...p(9, "todo"), title: "Empty", pieces: [] },
+];
+let open = [p(1, "todo"), p(2, "todo"), p(4, "blocked"), p(50, "todo", [], "beta")];
+H.route = (path) => path.startsWith("/api/features") ? { status: 200, body: feats }
+  : path.startsWith("/api/tasks?") ? { status: 200, body: path.includes("status=done") ? [] : open } : undefined;
+view = "all"; activeCategory = ""; selected.clear();
+await loadBoard();
+assert(!H.fetchLog.some((f) => f.path.startsWith("/api/features")), "boards mode does not load features");
+setFeaturesMode(true); await H.settle();
+eq($("modeFeatures").getAttribute("aria-pressed") + $("modeBoards").getAttribute("aria-pressed"), "truefalse", "switch state");
+const board = $("board"), cards = () => board.querySelectorAll(".feature");
+eq(cards().map((c) => c.querySelector(".feature-title").textContent).join(), "Big,Empty,Old", "finished features last");
+const big = cards()[0];
+eq(big.querySelector(".feature-count").textContent, "1 of 6 done", "progress counts finished pieces");
+eq(big.querySelector(".feature-next").textContent, "In progress: #6 · Blocked: #4", "what moves now and what is stuck");
+const state = (id) => big.querySelectorAll(".piece").find((b) => b.textContent.startsWith("#" + id + "t")).querySelector(".piece-state").textContent;
+eq(state(2), "waits for #4", "only open prerequisites are named");
+eq(state(5), "waits for #6", "waiting wins over a manual block");
+eq(state(7), "waits for #99", "an unknown prerequisite counts as open");
+eq(big.querySelector(".finished").querySelectorAll(".piece").length, 1, "finished pieces are folded together");
+eq(cards()[1].querySelector(".feature-next").textContent, "No pieces linked yet", "feature without pieces");
+eq(board.querySelector(".features-note").textContent.split(".")[0], "1 open task is not part of a feature", "tasks in no feature");
+// Unfolded features stay unfolded across a live reload.
+big.open = true; big.ontoggle(); await loadBoard();
+eq(cards()[0].open, true, "unfolded feature survives a reload");
+// A search narrows features to those with a matching task.
+filterQ = "x"; open = [p(4, "blocked")]; await loadBoard();
+eq(cards().map((c) => c.getAttribute("data-id")).join(), "1", "a match in a piece shows its feature");
+open = []; await loadBoard();
+assert(board.textContent.includes("No feature matches"), "no match says so");
+filterQ = ""; setFeaturesMode(false); await H.settle();
+assert(!board.classList.contains("features"), "back to boards");
+`)
+}
+
 func TestCwfWebHarnessEditProject(t *testing.T) {
 	cwfWebRunJS(t, `const { eq, assert } = H;
 eq(slugify("  My New Project! "), "my-new-project", "slugify");

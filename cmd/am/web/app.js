@@ -32,6 +32,7 @@ function prefersReducedMotion() {
 const FEED_W_KEY = "am.feedW", FEED_COLLAPSED_KEY = "am.feedCollapsed";
 const RAIL_COLLAPSED_KEY = "am.railCollapsed";
 const THEME_KEY = "am.theme";
+const FEATURES_KEY = "am.features";
 
 let projects = [];
 let selected = new Set();    // selected project slugs; empty = "All" (within the current view)
@@ -58,6 +59,9 @@ let feedCap = 200;           // #feedList row cap; each "Load older" page raises
                              // so live events don't pop rows the user just loaded
 let loadOlderBtn = null;     // reference to the "Load older" button element
 let boardSeq = 0, feedSeq = 0; // request generations: a load whose response is no longer the latest is dropped
+let featuresMode = false;     // the board area shows features instead of status columns
+let features = [];            // GET /api/features for the current scope
+const openFeatures = new Set(); // unfolded in this session: feature ids, and "done:<id>" for finished pieces
 let openLinks = new Set();   // ids linked to the task in the open modal, in any project
 let depTimer = null;         // prerequisite box search debounce
 const coalesceTimers = {};   // key -> pending timer (see coalesce)
@@ -240,11 +244,12 @@ async function loadBoard() {
   // Two fetches: a single capped list sorts by priority first, so old done P0-P2
   // tasks would push open P3 work out of the result. Open statuses are uncapped.
   const seq = ++boardSeq;
-  let open, done;
+  let open, done, feats;
   try {
-    [open, done] = await Promise.all([
+    [open, done, feats] = await Promise.all([
       api("GET", "/api/tasks" + qstr({ ...extra, status: "todo,doing,blocked" })),
       api("GET", "/api/tasks" + qstr({ ...extra, status: "done", limit: DONE_FETCH_LIMIT })),
+      featuresMode ? api("GET", "/api/features" + qstr()) : [],
     ]);
   } catch (e) {
     if (seq !== boardSeq) return; // a newer load owns the board; its outcome is the one to report
@@ -253,6 +258,7 @@ async function loadBoard() {
   if (seq !== boardSeq) return; // overlapping loads can resolve out of order
   doneCapped = done.length >= DONE_FETCH_LIMIT;
   tasks = new Map(open.concat(done).map((t) => [t.id, t]));
+  features = feats;
   renderBoard();
 }
 
@@ -393,6 +399,8 @@ function renderRail() {
 
 function renderBoard() {
   const board = $("board");
+  board.classList.toggle("features", featuresMode);
+  if (featuresMode) { renderFeatures(board); return; }
   board.replaceChildren();
   const visible = selected.size > 0
     ? [...tasks.values()].filter(t => selected.has(t.project))
@@ -470,6 +478,101 @@ function boardEmpty() {
       el("button", { class: "save", onclick: openNew }, "+ New task"));
   }
   return w;
+}
+
+// ---------- features view ----------
+
+function setFeaturesMode(on) {
+  if (on === featuresMode) return;
+  featuresMode = on;
+  lsSet(FEATURES_KEY, on ? "1" : "0");
+  showMode();
+  loadBoard().catch(reportBoardError);
+}
+
+function showMode() {
+  $("modeBoards").setAttribute("aria-pressed", String(!featuresMode));
+  $("modeFeatures").setAttribute("aria-pressed", String(featuresMode));
+}
+
+// pieceState tells where a piece stands. A task waiting for an open one counts as
+// waiting even when someone also marked it blocked: that is what to look at first.
+function pieceState(p, byId) {
+  if (p.status === "done") return { key: "done", text: "✓ Done" };
+  const open = (p.waits_for || []).filter((id) => (byId.get(id) || {}).status !== "done");
+  if (open.length) return { key: "waiting", text: "waits for " + open.map((id) => "#" + id).join(", ") };
+  if (p.status === "doing") return { key: "doing", text: "In progress" };
+  if (p.status === "blocked") return { key: "blocked", text: "⏸ Blocked" };
+  return { key: "ready", text: "○ Can start" };
+}
+const PIECE_ORDER = ["doing", "ready", "blocked", "waiting", "done"];
+
+function pieceRow(p, state) {
+  return el("li", {}, el("button", { class: "piece", onclick: () => openTask(p.id) },
+    el("span", { class: "cid" }, "#" + p.id),
+    el("span", { class: "piece-title", title: p.title }, p.title),
+    el("span", { class: "ptag" }, p.project + (p.archived && p.status !== "done" ? " (archived)" : "")),
+    el("span", { class: "piece-state ps-" + state.key }, state.text)));
+}
+
+// finishedPieces folds a feature's done pieces into one line.
+function finishedPieces(id, rows) {
+  const d = el("details", { class: "finished" }, el("summary", {}, "✓ " + rows.length + " finished"),
+    el("ul", {}, ...rows.map((r) => pieceRow(r.p, r.s))));
+  d.open = openFeatures.has("done:" + id);
+  d.ontoggle = (e) => { e.stopPropagation(); if (d.open) openFeatures.add("done:" + id); else openFeatures.delete("done:" + id); };
+  return d;
+}
+
+function featureCard(f) {
+  const byId = new Map(f.pieces.map((p) => [p.id, p]));
+  const rows = f.pieces.map((p) => ({ p, s: pieceState(p, byId) }))
+    .sort((a, b) => PIECE_ORDER.indexOf(a.s.key) - PIECE_ORDER.indexOf(b.s.key) || a.p.priority - b.p.priority || a.p.id - b.p.id);
+  const of = (key) => rows.filter((r) => r.s.key === key).map((r) => r.p.id);
+  const done = of("done").length, total = rows.length;
+  const ids = (list) => list.slice(0, 4).map((id) => "#" + id).join(", ") + (list.length > 4 ? " +" + (list.length - 4) : "");
+  const next = [];
+  if (f.status === "done") next.push("Finished");
+  else if (!total) next.push("No pieces linked yet");
+  else if (done === total) next.push("All pieces done: check the main task");
+  for (const [key, word] of [["doing", "In progress"], ["ready", "Can start"], ["blocked", "Blocked"]]) {
+    if (of(key).length) next.push(word + ": " + ids(of(key)));
+  }
+  const d = el("details", { class: "feature", "data-id": String(f.id) },
+    el("summary", {},
+      el("div", { class: "feature-head" },
+        el("span", { class: "feature-title" }, f.title),
+        el("span", { class: "feature-count" }, done + " of " + total + " done")),
+      el("div", { class: "feature-bar", "aria-hidden": "true" }, el("span", { style: "width:" + (total ? Math.round(100 * done / total) : 0) + "%" })),
+      el("div", { class: "feature-next" }, next.join(" · "))),
+    el("ul", {}, ...rows.filter((r) => r.s.key !== "done").map((r) => pieceRow(r.p, r.s)),
+      done ? el("li", {}, finishedPieces(f.id, rows.filter((r) => r.s.key === "done"))) : null,
+      el("li", {}, el("button", { class: "piece", onclick: () => openTask(f.id) }, "Open the main task #" + f.id + " · " + f.project))));
+  d.open = openFeatures.has(f.id);
+  d.ontoggle = () => { if (d.open) openFeatures.add(f.id); else openFeatures.delete(f.id); };
+  return d;
+}
+
+// renderFeatures draws the features in scope. Search, label and the filter panel
+// act through `tasks`, the filtered board load: a feature shows when a task of
+// it matched.
+function renderFeatures(board) {
+  const top = board.scrollTop;
+  const filtered = !!(filterQ || filterLabel || filterReady || filterBlocked || filterStale || filterMine || filterMetaKey);
+  const list = features.filter((f) => !filtered || tasks.has(f.id) || f.pieces.some((p) => tasks.has(p.id)))
+    .sort((a, b) => (a.status === "done") - (b.status === "done")); // finished last; the server sorted the rest
+  const used = new Set(features.flatMap((f) => [f.id, ...f.pieces.map((p) => p.id)]));
+  const alone = [...tasks.values()].filter((t) => t.status !== "done" && !used.has(t.id)).length;
+  board.replaceChildren(...list.map(featureCard));
+  if (!list.length) {
+    board.append(el("div", { class: "board-empty" },
+      el("h3", {}, filtered ? "No feature matches" : "No features here yet"),
+      el("p", {}, filtered ? "Clear the search or filters to see them all."
+        : "Give a task the label “feature” and link the tasks it waits for.")));
+  }
+  if (alone) board.append(el("div", { class: "features-note" },
+    alone + (alone === 1 ? " open task is" : " open tasks are") + " not part of a feature" + (filtered ? " (of those matching)" : "") + ". See Boards."));
+  board.scrollTop = top;
 }
 
 function card(t) {
@@ -2095,12 +2198,15 @@ function onKey(e) {
   if (k === "a") { e.preventDefault(); toggleFeed(); }
   else if (k === "n") { e.preventDefault(); openNew(); }
   else if (k === "g") { e.preventDefault(); if (graphOpen) closeGraphOverlay(); else openGraphOverlay(); }
+  else if (k === "f" && view !== "overview" && $("modal").classList.contains("hidden")) { e.preventDefault(); setFeaturesMode(!featuresMode); }
   else if (k === "/") { e.preventDefault(); $("searchBox").focus(); }
 }
 
 // ---------- init ----------
 
 $("newBtn").onclick = openNew;
+$("modeBoards").onclick = () => setFeaturesMode(false);
+$("modeFeatures").onclick = () => setFeaturesMode(true);
 $("searchBox").oninput = (e) => {
   // Reflect "is there an active text filter" immediately so the box reads as
   // part of the filter family (shared accent), even before the debounce fires.
@@ -2799,6 +2905,8 @@ initRail();
 initTheme();
 
 (async function init() {
+  featuresMode = lsGet(FEATURES_KEY) === "1";
+  showMode();
   // Show loading skeletons immediately so the first paint isn't a blank board /
   // feed; the real renders replace them via replaceChildren() on data arrival.
   if (!document.body.classList.contains("view-overview")) boardSkeleton();

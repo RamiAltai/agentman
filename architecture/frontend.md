@@ -308,6 +308,9 @@ re-fetches and re-renders (`onEvent`). The graph overlay uses its own debounced 
   and feed calls: a single selected project always wins (`?project=`); otherwise a
   **category view** scopes to its category (`?category=<activeCategory>`); the `#/all` view and the
   overview's global feed are unscoped. `qstr()` and `loadOlderActivity` both apply it.
+- **Features view** — `featuresMode` (`am.features` in localStorage, the `#modeSwitch` buttons, `f`)
+  makes `loadBoard` also fetch `/api/features` and `renderBoard` draw `renderFeatures` instead of the
+  status columns. Search and filters act through `tasks`, the filtered board load (ADR-036).
 - **SSE** — `connect()` opens `EventSource('/api/stream?since=<cursor>')`, and is
   never narrowed: a card on screen can wait on a task in any other project (ADR-035). `inView`
   decides which events enter the feed; the others only reload the board. An event of a project the
