@@ -59,7 +59,7 @@ let feedCap = 200;           // #feedList row cap; each "Load older" page raises
 let loadOlderBtn = null;     // reference to the "Load older" button element
 let boardSeq = 0, feedSeq = 0; // request generations: a load whose response is no longer the latest is dropped
 let openLinks = new Set();   // ids linked to the task in the open modal, in any project
-let depCandidates = null;    // {project, list: Promise<task[]>}: the prerequisite picker's tasks, reused across modal refreshes
+let depTimer = null;         // prerequisite box search debounce
 const coalesceTimers = {};   // key -> pending timer (see coalesce)
 
 const $ = (id) => document.getElementById(id);
@@ -939,7 +939,6 @@ function growTitle() { const ta = $("sheet").querySelector(".mtitle"); if (ta) a
 
 async function openTask(id) {
   openTaskId = id;
-  depCandidates = null; // the picker cache only lives across live refreshes of one open modal
   try {
     const t = await api("GET", "/api/tasks/" + id);
     renderModal(t);
@@ -1090,52 +1089,66 @@ function renderTaskDeps(t) {
     depsPrereqDiv.append(el("span", { class: "deps-empty" }, "None"));
   }
 
-  // Add prerequisite control
+  // Add prerequisite: words search the open tasks of every project by title, a
+  // number finds that task in any project and status. Clicking a match links it;
+  // Enter links a number, or the only match.
   const addDepErr = el("div", { class: "ferr" });
-  const depSel = el("select", { "aria-label": "Add prerequisite" });
-  depSel.append(el("option", { value: "" }, "Add prerequisite…"));
-  // Fetch candidates once per project (reconcileModal drops the cache when the
-  // list changes), not on every live refresh; populate when ready. This project's
-  // tasks come first, then the open ones of every other project. Past the API's
-  // 500 rows a task is missing here; `am dep add` still links it.
-  if (!depCandidates || depCandidates.project !== t.project) {
-    depCandidates = { project: t.project, list: Promise.all([
-      api("GET", "/api/tasks?project=" + encodeURIComponent(t.project) + "&limit=500"),
-      // Without the other projects' tasks the picker still works for this one.
-      api("GET", "/api/tasks?status=todo,doing,blocked&limit=500").catch(() => []),
-    ]).then(([own, open]) => {
-      const secret = new Set(projects.filter(isConfidential).map((p) => p.slug));
-      if (secret.has(t.project)) return own; // the server refuses links out of it, and into others
-      return own.concat(open.filter((c) => c.project !== t.project && !secret.has(c.project)));
-    }) };
-  }
-  const want = depCandidates;
-  (async () => {
-    try {
-      const candidates = await want.list;
-      const existingIds = new Set(prereqs.map((d) => d.id));
-      existingIds.add(t.id); // exclude self
-      const groups = new Map(); // project slug -> optgroup, in list order
-      for (const cand of candidates) {
-        if (existingIds.has(cand.id)) continue;
-        if (!groups.has(cand.project)) groups.set(cand.project, el("optgroup", { label: cand.project }));
-        groups.get(cand.project).append(el("option", { value: String(cand.id) }, "#" + cand.id + " " + cand.title));
-      }
-      depSel.append(...groups.values());
-    } catch (e) { if (depCandidates === want) depCandidates = null; } // retry on the next render
-  })();
-  depSel.onchange = async () => {
-    const val = depSel.value;
-    if (!val) return;
-    depSel.value = "";
+  const depHits = el("div", { class: "dep-hits" });
+  const depBox = el("input", { class: "field label-add dep-add", autocomplete: "off",
+    placeholder: "Add prerequisite: title or number…", "aria-label": "Add prerequisite" });
+  let found = []; // the tasks behind the list
+  const show = (hits) => {
+    found = hits;
+    depHits.replaceChildren(...hits.map((c) => el("button", { class: "dep-hit", onclick: () => link(c.id) },
+      el("span", { class: "dep-ref" }, "#" + c.id + " " + c.project), " " + c.title, c.status === "done" ? " (done)" : "")));
+  };
+  const link = async (id) => {
     addDepErr.textContent = "";
     try {
-      await api("POST", "/api/tasks/" + t.id + "/deps", { depends_on: Number(val) });
+      await api("POST", "/api/tasks/" + t.id + "/deps", { depends_on: id });
+      depBox.value = ""; // no input event fires, so run the echo refresh deferred meanwhile
+      show([]);
+      runDeferredRefresh();
     } catch (e) {
-      addDepErr.textContent = e.message === "confidential_link" ? "A confidential project can't be linked to another project." : e.message;
+      addDepErr.textContent = e.message === "confidential_link" ? "A confidential project can't be linked to another project."
+        : e.message === "not_found" ? "No task #" + id + "." : e.message;
     }
   };
-  depsPrereqDiv.append(el("div", { class: "dep-add-row" }, depSel, addDepErr));
+  const search = async () => {
+    const q = depBox.value.trim();
+    if (!q) { show([]); return; }
+    const num = /^#?(\d+)$/.exec(q);
+    try {
+      const hits = num ? [await api("GET", "/api/tasks/" + num[1])]
+        : await api("GET", "/api/tasks?status=todo,doing,blocked&limit=20&q=" + encodeURIComponent(q));
+      if (depBox.value.trim() !== q) return; // typed on during the fetch
+      const secret = new Set(projects.filter(isConfidential).map((p) => p.slug));
+      const ok = (c) => c.id !== t.id && !prereqs.some((d) => d.id === c.id) &&
+        (c.project === t.project || !(secret.has(c.project) || secret.has(t.project)));
+      show(hits.filter(ok));
+      addDepErr.textContent = hits.length === 20 ? "First 20 matches. Type more to narrow them." : found.length ? "" : "No task to link matches.";
+    } catch (e) {
+      if (depBox.value.trim() !== q) return;
+      show([]);
+      addDepErr.textContent = e.message === "not_found" ? "No task " + q + "." : e.message;
+    }
+  };
+  depBox.oninput = () => {
+    clearTimeout(depTimer);
+    found = []; // the list on screen no longer answers what is typed: Enter must not use it
+    addDepErr.textContent = "";
+    depTimer = setTimeout(search, 200);
+  };
+  depBox.onkeydown = (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    clearTimeout(depTimer);
+    const num = /^#?(\d+)$/.exec(depBox.value.trim());
+    if (num) link(Number(num[1]));
+    else if (found.length === 1) link(found[0].id);
+    else if (depBox.value.trim()) search();
+  };
+  depsPrereqDiv.append(el("div", { class: "dep-add-row" }, depBox, addDepErr), depHits);
   depsSection.append(el("div", { class: "deps-group" },
     el("span", { class: "deps-label" }, "Depends on"),
     depsPrereqDiv));
@@ -1659,7 +1672,6 @@ async function resyncNow() {
   try {
     await resync();
     if (view !== "overview") await loadRail(); // loadOverview already refreshed both
-    depCandidates = null; // a dropped stream may have lost the events that invalidate it
     refreshModal();
     resyncDelay = 1000;
     if (es && es.readyState === 1) setStatus("live", "ok");
@@ -1781,10 +1793,6 @@ function onEvent(ev) {
 
 // reconcileModal keeps the open task modal in step with a live event.
 function reconcileModal(ev) {
-  // The prerequisite picker lists project tasks by ref + title: drop the cache when that list changes.
-  // (A title edit can ride on task.status/task.assign too, so check the data, not the kind.)
-  if (ev.kind === "task.created" || ev.kind === "task.deleted" || ev.kind === "task.status" ||
-      ev.kind === "task.moved_out" || ev.kind === "task.moved_in" || ev.kind.startsWith("project.") || (ev.data || {}).title !== undefined) depCandidates = null;
   if (!openTaskId) return;
   if (ev.kind === "task.deleted") {
     if (openTaskId === ev.task_id) { closeModal(); return; }

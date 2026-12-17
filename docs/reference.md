@@ -57,7 +57,7 @@ live kanban board served at `http://127.0.0.1:8787`. Layout is a collapsible **l
   **Category** picker (defaulting to the category you're currently viewing, else `general`), so a
   project lands in the right category without the CLI.
 - **Dependencies:** the task modal has a **Dependencies** section — prerequisite chips with status
-  dots and ✕ remove buttons, an **"Add prerequisite…"** dropdown (this project's tasks, then the open ones of other projects), and a
+  dots and ✕ remove buttons, an **"Add prerequisite…"** search box (words, or a task number, in any project), and a
   read-only **Blocks** list. Cards show a **🔒 Blocked** tag with unfinished prerequisites or a
   **✓ Ready** tag when all are done. Starting/claiming a blocked task is rejected (409 naming the
   open prerequisites) and the dashboard reverts the change.

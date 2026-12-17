@@ -68,10 +68,6 @@ func TestCwfWebLiveRefreshesCannotStarve(t *testing.T) {
 	cwfWebLacks(t, "refreshRailCounts", rr, "clearTimeout(")
 	rm := cwfWebFunc(t, js, "reconcileModal")
 	cwfWebHas(t, "reconcileModal", rm, `coalesce("modal", () => refreshModal(), 150)`)
-	cwfWebBefore(t, "reconcileModal", rm, "depCandidates = null;", "if (!openTaskId) return;")
-	md := cwfWebFunc(t, js, "renderTaskDeps")
-	cwfWebBefore(t, "renderTaskDeps", md, "if (!depCandidates || depCandidates.project !== t.project) {", `api("GET", "/api/tasks?project="`)
-	cwfWebHas(t, "renderTaskDeps", md, "await want.list;")
 }
 
 // FIND-0412: the dependency BFS indexes edges once and walks the queue by index.
