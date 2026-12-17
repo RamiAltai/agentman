@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2590,6 +2591,98 @@ func (s *Store) RecentEvents(project, category string, limit int) ([]Event, int6
 	}
 	out, err := s.queryEvents(q+" ORDER BY events.id DESC LIMIT ?", append(args, limit))
 	return out, max, err
+}
+
+// ---------- features ----------
+
+// featureLabel marks a task as the main task of a feature.
+const featureLabel = "feature"
+
+// FeatureTask is one task of a feature. For a piece outside the caller's scope
+// only ID and Status are filled.
+type FeatureTask struct {
+	ID       int64   `json:"id"`
+	Project  string  `json:"project,omitempty"`
+	Category string  `json:"-"` // for the server's scope check
+	Title    string  `json:"title,omitempty"`
+	Status   string  `json:"status"`
+	Assignee string  `json:"assignee,omitempty"`
+	Priority int     `json:"priority"`
+	Archived bool    `json:"archived,omitempty"` // its project or category is hidden
+	WaitsFor []int64 `json:"waits_for,omitempty"`
+}
+
+// Feature is a main task and its pieces: every task it waits for, directly or
+// through others, in any project. Finished ones are included, so progress never
+// goes backwards when a piece closes.
+type Feature struct {
+	FeatureTask
+	Pieces []FeatureTask `json:"pieces"`
+}
+
+// ListFeatures returns the features whose main task is on a visible board, by
+// priority. A project or category keeps those with any task in it.
+func (s *Store) ListFeatures(project, category string) ([]Feature, error) {
+	tx, err := s.db.Begin() // one snapshot for both queries
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	const reach = `WITH RECURSIVE reach(root,id) AS (
+	         SELECT task_id,task_id FROM task_labels WHERE label=?1
+	         UNION
+	         SELECT r.root,d.depends_on_id FROM reach r JOIN task_deps d ON d.task_id=r.id) `
+	waits := map[int64][]int64{}
+	rows, err := tx.Query(reach+`SELECT task_id,depends_on_id FROM task_deps
+	       WHERE task_id IN (SELECT id FROM reach) ORDER BY task_id,depends_on_id`, featureLabel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, dep int64
+		if err := rows.Scan(&id, &dep); err != nil {
+			return nil, err
+		}
+		waits[id] = append(waits[id], dep)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	trows, err := tx.Query(reach+`SELECT r.root,t.id,p.slug,c.slug,t.title,t.status,COALESCE(t.assignee,''),t.priority,
+	         p.archived_at IS NOT NULL OR c.archived_at IS NOT NULL
+	       FROM reach r JOIN tasks m ON m.id=r.root JOIN tasks t ON t.id=r.id
+	       JOIN projects p ON p.id=t.project_id JOIN categories c ON c.id=p.category_id
+	       ORDER BY m.priority,r.root,t.id!=r.root,t.priority,t.id`, featureLabel)
+	if err != nil {
+		return nil, err
+	}
+	defer trows.Close()
+	out := []Feature{}
+	for trows.Next() { // each root's own row comes first
+		var root int64
+		var t FeatureTask
+		if err := trows.Scan(&root, &t.ID, &t.Project, &t.Category, &t.Title, &t.Status, &t.Assignee,
+			&t.Priority, &t.Archived); err != nil {
+			return nil, err
+		}
+		t.WaitsFor = waits[t.ID]
+		if t.ID == root {
+			out = append(out, Feature{FeatureTask: t, Pieces: []FeatureTask{}})
+		} else {
+			f := &out[len(out)-1]
+			f.Pieces = append(f.Pieces, t)
+		}
+	}
+	if err := trows.Err(); err != nil {
+		return nil, err
+	}
+	in := func(t FeatureTask) bool {
+		return (project == "" || t.Project == project) && (category == "" || t.Category == category)
+	}
+	return slices.DeleteFunc(out, func(f Feature) bool {
+		return f.Archived || !(in(f.FeatureTask) || slices.ContainsFunc(f.Pieces, in))
+	}), nil
 }
 
 // ---------- project graph ----------

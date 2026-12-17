@@ -553,6 +553,42 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .empty-col { color: var(--faint); font-size: var(--fs-sm); text-align: center; padding: var(--sp-7) var(--sp-3); border: 1px dashed var(--line); border-radius: var(--r-sm); }
 
 /* ---------- category overview (home) ---------- */
+/* Boards / Features switch and the Features view (drawn inside #board). */
+.mode-switch { display: flex; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; flex: none; }
+.mode-switch button { border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-sm); padding: 5px 10px; cursor: pointer; }
+.mode-switch button[aria-pressed="true"] { background: var(--accent-weak); color: var(--accent-strong); font-weight: 600; }
+body.view-overview .mode-switch { display: none; }
+#board.features { display: block; overflow-x: hidden; overflow-y: auto; }
+.feature { max-width: 980px; margin: 0 auto var(--sp-4); background: var(--card-bg); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.feature > summary { list-style: none; cursor: pointer; padding: 12px 14px; }
+.feature > summary::-webkit-details-marker { display: none; }
+.feature-head { display: flex; align-items: baseline; gap: 8px; }
+.feature-head::before { content: "▸"; color: var(--faint); flex: none; }
+.feature[open] .feature-head::before { content: "▾"; }
+.feature-title { font-weight: 600; flex: 1; min-width: 0; }
+.feature-count { color: var(--muted); font-size: var(--fs-sm); flex: none; font-variant-numeric: tabular-nums; }
+.feature-bar { height: 4px; border-radius: 2px; background: var(--line); margin: 8px 0 6px 18px; overflow: hidden; }
+.feature-bar > span { display: block; height: 100%; background: var(--st-done); }
+.feature-next { color: var(--muted); font-size: var(--fs-sm); margin-left: 18px; }
+.feature ul { list-style: none; margin: 0; padding: 0 14px 10px 32px; }
+.feature .finished > summary { cursor: pointer; padding: 5px 6px; color: var(--st-done); font-size: var(--fs-sm); }
+.feature .finished ul { padding: 0 0 0 12px; }
+.piece { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 6px; border: 0; border-radius: 6px; background: none; color: var(--fg); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.piece:hover, .piece:focus-visible { background: var(--col-bg); }
+.piece-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.piece-state { flex: none; font-size: var(--fs-xs); }
+.piece-state.ps-ready, .piece-state.ps-done { color: var(--st-done); }
+.piece-state.ps-doing { color: var(--st-doing); }
+.piece-state.ps-blocked { color: var(--st-blocked); }
+.piece-state.ps-waiting { color: var(--muted); }
+.piece .ptag { margin-left: 0; flex: none; }
+.features-note { max-width: 980px; margin: 0 auto; color: var(--muted); font-size: var(--fs-sm); padding: 4px 2px 18px; }
+
+@media (max-width: 820px) {
+  .piece { flex-wrap: wrap; row-gap: 2px; }
+  .piece-title { flex: 1 1 70%; white-space: normal; }
+}
+
 /* The overview, board, and tabs share #main; body.view-overview decides which
    shows. The overview hides the project tabs and board; the board views hide the
    overview section. */
@@ -905,7 +941,9 @@ select:hover, .field:hover { border-color: var(--line-strong); }
 }
 
 @media (max-width: 720px) {
-  header { gap: 8px; padding: 0 10px; }
+  header { gap: 8px; padding: 6px 10px; height: auto; flex-wrap: wrap; }
+  .actions { flex: 1 1 100%; margin-left: 0; }
+  .actions, .actions-seg { flex-wrap: wrap; }
   #board { flex-direction: column; overflow-x: hidden; overflow-y: auto; justify-content: flex-start; }
   .col { flex: none; min-width: 0; max-width: none; max-height: 78vh; }
 

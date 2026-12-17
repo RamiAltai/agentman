@@ -39,7 +39,7 @@ live kanban board served at `http://127.0.0.1:8787`. Layout is a collapsible **l
   between them. First load follows your OS appearance (`prefers-color-scheme`); once you pick a theme
   it persists across reloads (stored in the browser). No keyboard shortcut.
 - **Keyboard:** `n` new task · `a` toggle the activity panel · `/` focus search · `g` toggle the
-  dependency graph · `Enter`/`Space` open a focused card · `[` / `]` move a focused card between
+  dependency graph · `f` switch Boards / Features · `Enter`/`Space` open a focused card · `[` / `]` move a focused card between
   statuses · `Esc` close a dialog.
 - **Manage (categories & projects):** the **Manage** rail action opens the **Manage** modal with
   two sections:
@@ -61,6 +61,12 @@ live kanban board served at `http://127.0.0.1:8787`. Layout is a collapsible **l
   read-only **Blocks** list. Cards show a **🔒 Blocked** tag with unfinished prerequisites or a
   **✓ Ready** tag when all are done. Starting/claiming a blocked task is rejected (409 naming the
   open prerequisites) and the dashboard reverts the change.
+- **Features view:** the **Boards / Features** switch (or `f`) replaces the status columns with one
+  row per feature: progress, what is in progress, what can start, what is blocked. Unfold it for the
+  pieces and what each waits for. A **feature** is a task with the label `feature`; its pieces are
+  the tasks it waits for, directly or through others, in any project. Finished pieces count toward
+  progress. A task two features need shows in both. Project, category, search and filters apply, and
+  a note counts the open tasks that belong to no feature. The choice is remembered in the browser.
 - **Dependency graph:** the **"Graph"** button (or `g`) opens a per-project full-screen DAG of the
   task dependencies. Click a task to highlight its full upstream prerequisite path and downstream
   subtree, with a side panel (status, priority, assignee, clickable Prerequisites/Unblocks, and an
@@ -178,6 +184,7 @@ GET    /api/categories?archived=true             GET    /api/tasks/{id}         
 POST   /api/categories {slug,name?}              PATCH  /api/tasks/{id} {status?,assignee?,title?,body?,priority?,meta?}
 POST   /api/categories/{slug}/archive            POST   /api/tasks/{id}/claim    (409 if open prereqs; body {"steal_stale":"<dur>"} = stale takeover, 409 not_stale if fresh)
 POST   /api/categories/{slug}/unarchive          POST   /api/tasks/next         {project?,category?,meta_key?} atomic pick+claim of the best ready task (404 if none)
+GET    /api/features?project=&category=          (tasks labeled `feature` with everything they wait for)
 GET    /api/projects?category=<slug>             POST   /api/tasks/{id}/comments {body}
 POST   /api/projects {slug,name,category?}       DELETE /api/tasks/{id}/comments/{cid}
 PATCH  /api/projects/{slug} {slug?,name?,         POST   /api/tasks/{id}/deps {depends_on:<id-or-ref>}

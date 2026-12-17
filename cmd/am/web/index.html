@@ -43,6 +43,11 @@
         <button id="railOpen" class="rail-open-btn iconbtn ghost" aria-label="Open navigation" title="Open navigation">☰</button>
         <h1 id="breadcrumb" class="breadcrumb" aria-label="Current scope"></h1>
         <div class="actions">
+          <!-- Boards: cards by status. Features: main tasks with what they wait for. -->
+          <div id="modeSwitch" class="mode-switch" role="group" aria-label="Show">
+            <button id="modeBoards" aria-pressed="true" title="Tasks by status (f)">Boards</button>
+            <button id="modeFeatures" aria-pressed="false" title="Features and what they wait for (f)">Features</button>
+          </div>
           <!-- Find segment: search + label chip + Filter popover -->
           <div class="actions-seg" role="group" aria-label="Find">
             <input id="searchBox" type="search" class="search-input" placeholder="Search… ( / )" aria-label="Search tasks">

@@ -1389,6 +1389,20 @@ record instead.
 - Evidence: `cmd/am/store.go checkLinkable, AddDep`; `cmd/am/server.go handleAddDep, redactDeps`;
   `cmd/am/web/app.js inView, renderTaskDeps`; `cmd/am/links_test.go`.
 
+### ADR-036: A feature is a labeled task and what it waits for
+- Status: Active
+- Context: work for one feature is spread over several projects (ADR-034, ADR-035). The boards show
+  it by status and the graph one project at a time; neither shows how far a feature is.
+- Decision:
+  1. No new entity: a task labeled `feature` is the main task, and its **pieces are its transitive
+     prerequisites**. Grouping by any link would merge features that share a prerequisite.
+  2. Finished pieces stay in the list, so progress never drops when one closes.
+  3. `GET /api/features` walks the links once for all features; the dashboard derives the state of
+     each piece. A piece waiting for an open task shows as waiting even if it is also marked blocked.
+  4. The view is drawn in the board area and follows the board's scope, search and filters.
+- Evidence: `cmd/am/store.go ListFeatures`; `cmd/am/server.go handleListFeatures`;
+  `cmd/am/web/app.js renderFeatures, pieceState`; `cmd/am/features_test.go`.
+
 ## Inferred Decisions
 
 ### IADR-001: SSE chosen over WebSockets

@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tasks/{id}/comments/{cid}", s.handleDeleteComment)
 	mux.HandleFunc("DELETE /api/projects/{slug}", s.handleDeleteProject)
 	mux.HandleFunc("GET /api/projects/{slug}/graph", s.handleProjectGraph)
+	mux.HandleFunc("GET /api/features", s.handleListFeatures)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/stream", s.handleStream)
 	mux.HandleFunc("POST /api/tokens", s.handleCreateToken)
@@ -778,6 +779,44 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// handleListFeatures lists features for the dashboard's Features view. A scoped
+// caller gets the features whose main task it can read; pieces it cannot read
+// are reduced to id and status, like linked tasks (redactDeps).
+func (s *Server) handleListFeatures(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sc, err := s.scopeOf(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	proj, cat, err := s.narrowScope(r, sc, q.Get("project"), q.Get("category"), true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	fs, err := s.store.ListFeatures(proj, cat)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	readable := func(t FeatureTask) bool {
+		return scopeAllows(sc, t.Category, t.Project) || s.isProposalsPair(t.Category, t.Project)
+	}
+	out := []Feature{}
+	for _, f := range fs {
+		if !readable(f.FeatureTask) {
+			continue
+		}
+		for i, p := range f.Pieces {
+			if !readable(p) {
+				f.Pieces[i] = FeatureTask{ID: p.ID, Status: p.Status}
+			}
+		}
+		out = append(out, f)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleProjectGraph(w http.ResponseWriter, r *http.Request) {
