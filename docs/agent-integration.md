@@ -69,6 +69,7 @@ verbs, flags, env vars and exit codes — run it when you need something not lis
     am show <id> -c            # full detail + depends on/blocks + meta + comments
     am note <id> "progress"    # leave a short comment as you work
     am status <id...> done     # todo | doing | blocked | done (several ids at once is fine)
+    am move <id...> -p <proj>  # move to another project of the same category (keeps id, comments, links)
     am dep add <id> <prereq>   # add a prerequisite (same project; rejects cycles)
     am dep rm <id> <prereq>    # remove a prerequisite
     am new "title" -p <proj> [--meta k=v]...   # create a task (prints its id); exits non-zero

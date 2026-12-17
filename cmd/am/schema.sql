@@ -60,7 +60,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
 -- (priority, id) order instead of sorting the backlog.
 CREATE INDEX IF NOT EXISTS idx_tasks_next ON tasks(priority, id) WHERE status='todo' AND assignee IS NULL;
 
--- task_deps: prerequisite edges between tasks (many-to-many, same-project only).
+-- task_deps: prerequisite edges between tasks (many-to-many). Created within one
+-- project only; moving a task can leave an edge between two projects.
 -- Both FKs cascade on delete so removing a task cleans up its edges automatically.
 CREATE TABLE IF NOT EXISTS task_deps (
   task_id       INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,  -- dependent
@@ -119,7 +120,7 @@ CREATE TABLE IF NOT EXISTS events (
   project_id INTEGER,
   task_id    INTEGER,
   actor      TEXT NOT NULL,
-  kind       TEXT NOT NULL,               -- task.created|claimed|reclaimed|status|assign|patched|deleted|dep_added|dep_removed|labeled|unlabeled|comment.added|comment.deleted|project.created|archived|unarchived|patched|deleted|category.created|archived|unarchived
+  kind       TEXT NOT NULL,               -- task.created|claimed|reclaimed|status|assign|patched|deleted|moved_out|moved_in|dep_added|dep_removed|labeled|unlabeled|comment.added|comment.deleted|project.created|archived|unarchived|patched|deleted|category.created|archived|unarchived
   data       TEXT NOT NULL DEFAULT '{}',  -- compact JSON delta, e.g. {"status":["todo","doing"]}
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );

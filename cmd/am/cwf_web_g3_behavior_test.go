@@ -85,7 +85,7 @@ func TestCwfWebGraphNeighborsLinear(t *testing.T) {
 // coalesce without re-arming.
 func TestCwfWebGraphRefreshSkipsOtherProjects(t *testing.T) {
 	g := cwfWebFunc(t, cwfWebAppJS(t), "graphMaybeRefresh")
-	cwfWebHas(t, "graphMaybeRefresh", g, "if (shown && ev.project_id !== shown.id) return;")
+	cwfWebHas(t, "graphMaybeRefresh", g, "if (shown && ev.project_id !== shown.id && ev.kind !== \"task.status\" && ev.kind !== \"task.deleted\") return;")
 	cwfWebLacks(t, "graphMaybeRefresh", g, "node.project !== graphSlug")
 	cwfWebBefore(t, "graphMaybeRefresh", g, "if (graphRefreshTimer) return;", "graphRefreshTimer = setTimeout(")
 	cwfWebLacks(t, "graphMaybeRefresh", g, "clearTimeout(")

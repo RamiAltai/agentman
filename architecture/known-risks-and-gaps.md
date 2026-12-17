@@ -155,10 +155,12 @@ Centralized uncertainty. Severity is the author's judgment for the project's sta
 - **Exit 8 reachable from a host-guard 403** (Low, cosmetic). `am wait`'s re-checks map any 403 to
   exit 8; a host-allowlist rejection (`hostGuard`) would surface as "out of scope" rather than a
   guard error. Localhost-only, low impact.
-- **TOCTOU between scope check and mutation is impossible only via immutability** (Low). The scope
-  pre-checks run outside the store tx; this is sound solely because `task→project` and
-  `project→category` are immutable today. If a task/project move feature ships, the checks must move
-  in-tx (recorded in the `PatchTask`/`PatchProject` scope-note comments). → ADR-027.
+- **Scope checks run outside the store tx** (Low). A task can move between projects, so a mutation
+  that skips `publishTask` could act on a task that just left the caller's scope. Project-level
+  checks still rely on `project→category` being immutable. → ADR-027, ADR-034.
+- **A freed `slug-ref` can be reused** (Low). Moving (like deleting) a project's highest-numbered
+  task frees its ref for the next new task, so an old `slug-ref` can name another task. A move records
+  the old and new ref in its events. Use the global id in anything durable.
 
 ## Scope-Token Residuals
 

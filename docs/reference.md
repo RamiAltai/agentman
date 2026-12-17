@@ -129,6 +129,7 @@ overrides the file. The board stores only the token's sha256 hash.
 | `am wait --ready [-p P] [-c CAT] [--meta KEY] [--timeout D]` | block until some ready task exists (in scope); prints its id |
 | `am status <id...> <todo\|doing\|blocked\|done>` | change status — several ids at once is fine (blocked → 409 if doing/done with open prereqs) |
 | `am assign <id...> <agent\|me\|->` | reassign one or more tasks (`-` = unassign) |
+| `am move <id...> -p <project>` | move tasks to another project of the same category. The id, comments, history, labels, meta and links stay; the per-project number changes and a leading `<old project>: ` is dropped from the title. `-p` is required (`AGENTMAN_PROJECT` is ignored) |
 | `am note <id> "text"` | add a comment (alias: `comment`) |
 | `am edit <id> [--title T] [--body B] [--priority N] [--meta k=v]...` | edit fields; `--meta` is repeatable and applies in one atomic edit — `--meta k=` (empty value) removes the key |
 | `am drop <id>` | release: unassign + → todo |
@@ -183,7 +184,7 @@ PATCH  /api/projects/{slug} {slug?,name?,         POST   /api/tasks/{id}/deps {d
        vault_project_id?,vault_path?}            DELETE /api/tasks/{id}/deps/{depId}
 DELETE /api/projects/{slug}                      POST   /api/tasks/{id}/labels {label}
 POST   /api/projects/{slug}/archive              DELETE /api/tasks/{id}/labels/{label}
-POST   /api/projects/{slug}/unarchive
+POST   /api/projects/{slug}/unarchive            POST   /api/tasks/{id}/move {project}
 GET    /api/tasks?project=&category=&status=&assignee=
        &ready=true|&blocked=true|&stale=<dur>|&q=<text>|&label=<l>|&meta_key=<k>
 POST   /api/tasks {project,title,meta?,...}      DELETE /api/tasks/{id}

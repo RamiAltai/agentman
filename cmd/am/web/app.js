@@ -175,7 +175,7 @@ async function api(method, path, body) {
   return data;
 }
 
-// viewParams returns the scope query params for data calls (board/feed/stream).
+// viewParams returns the scope query params for data calls (board/feed).
 // A single selected project always wins (?project=); otherwise a category view
 // scopes to its category (?category=); the "all" view and the overview's global
 // feed are unscoped.
@@ -1652,10 +1652,18 @@ function reconcileFailed() {
   resyncDelay = Math.min(resyncDelay * 2, 10000);
 }
 
+// shownProject is the one selected project, or undefined when several are in view.
+function shownProject() {
+  return selected.size === 1 ? projects.find((p) => selected.has(p.slug)) : undefined;
+}
+
 function connect() {
   if (es) es.close();
   setStatus("connecting…", "");
-  es = new EventSource("/api/stream" + qstr({ since: cursor }));
+  // Not narrowed to a selected project: a card there can be waiting on a task in
+  // another project. onEvent keeps such events out of the project's feed.
+  const scope = viewParams();
+  es = new EventSource("/api/stream" + (scope.project ? "?since=" + cursor : qstr({ since: cursor })));
   es.onopen = () => {
     backoff = 1000;
     setStatus("live", "ok");
@@ -1687,10 +1695,16 @@ function onEvent(ev) {
   graphMaybeRefresh(ev);
   if (ev.id <= cursor) return; // dedupe replay overlap
   cursor = ev.id;
-  const fe = $("feedList").querySelector(".feed-empty");
-  if (fe) fe.remove();
-  $("feedList").prepend(feedItem(ev));
-  trimFeed();
+  const shown = shownProject();
+  // Category events carry no project_id; project.created shows everywhere.
+  const elsewhere = !!shown && ev.kind !== "project.created" &&
+    (ev.project_id ? ev.project_id !== shown.id : ev.kind.startsWith("category."));
+  if (!elsewhere) {
+    const fe = $("feedList").querySelector(".feed-empty");
+    if (fe) fe.remove();
+    $("feedList").prepend(feedItem(ev));
+    trimFeed();
+  }
   if (ev.kind === "project.created" || ev.kind === "project.unarchived" ||
       ev.kind === "category.archived" || ev.kind === "category.unarchived" ||
       ev.kind === "category.created" || ev.kind === "project.patched") loadProjects().catch(() => {});
@@ -1730,7 +1744,7 @@ function onEvent(ev) {
   // Mark the touched task so the next board render flashes it once (board views
   // only — the overview has no cards). Status moves and edits are the signals
   // worth surfacing; deletes are handled above.
-  if (view !== "overview" && ev.task_id && /^task\./.test(ev.kind) && ev.kind !== "task.deleted") flashIds.add(ev.task_id);
+  if (!elsewhere && view !== "overview" && ev.task_id && /^task\./.test(ev.kind) && ev.kind !== "task.deleted") flashIds.add(ev.task_id);
   coalesce("board", () => loadBoard().catch(reconcileFailed), 250); // coalesced reconcile
   // Keep the rail's open-counts live on the board views: task moves change a
   // project's (and its category's) open count. Refresh both on the same
@@ -1742,7 +1756,8 @@ function onEvent(ev) {
 function reconcileModal(ev) {
   // The prerequisite picker lists project tasks by ref + title: drop the cache when that list changes.
   // (A title edit can ride on task.status/task.assign too, so check the data, not the kind.)
-  if (ev.kind === "task.created" || ev.kind === "task.deleted" || (ev.data || {}).title !== undefined) depCandidates = null;
+  if (ev.kind === "task.created" || ev.kind === "task.deleted" ||
+      ev.kind === "task.moved_out" || ev.kind === "task.moved_in" || (ev.data || {}).title !== undefined) depCandidates = null;
   if (!openTaskId) return;
   if (ev.kind === "task.deleted") {
     if (openTaskId === ev.task_id) closeModal();
@@ -1848,6 +1863,8 @@ function evParts(ev) {
     case "task.assign": return ["assigned ", t, " → " + (last(d.assignee) || "—")];
     case "task.patched": return ["edited ", t, d.meta ? " (meta: " + Object.keys(d.meta).sort().join(", ") + ")" : ""];
     case "task.deleted": return ["deleted ", t];
+    case "task.moved_out": return ["moved ", t, " out to ", { name: String(d.to || "") }];
+    case "task.moved_in": return ["moved ", t, " in from ", { name: String(d.from || "") }];
     case "task.dep_added": return ["linked ", t, " → depends on #" + (d.depends_on || "")];
     case "task.dep_removed": return ["unlinked ", t, " dep #" + (d.depends_on || "")];
     case "task.labeled": return ["labeled ", t, " +" + (d.label || "")];
@@ -2547,6 +2564,9 @@ function renderGraphDetail(node, edges, nodesById) {
   } else {
     blockedLine.append(el("span", { class: "gd-free" }, "No prerequisites"));
   }
+  // The graph draws one project; say so when a prerequisite lives in another.
+  const away = (node.nprereq || 0) - edges.filter((e) => e.to === node.id).length;
+  if (away > 0) blockedLine.append(el("span", { class: "gd-none" }, " " + away + " in another project (open the task to see)"));
   d.append(blockedLine);
 
   const section = (label, deps) => {
@@ -2688,7 +2708,7 @@ function buildGraphLegend() {
 // graphMaybeRefresh is called from onEvent (below) when the graph overlay is open.
 const GRAPH_REFRESH_KINDS = new Set([
   "task.dep_added", "task.dep_removed", "task.status", "task.created", "task.deleted",
-  "task.assign", "task.patched", "task.reclaimed", "task.claimed",
+  "task.assign", "task.patched", "task.reclaimed", "task.claimed", "task.moved_out", "task.moved_in",
 ]);
 
 function graphMaybeRefresh(ev) {
@@ -2697,7 +2717,8 @@ function graphMaybeRefresh(ev) {
   // Skip events of another project. graphData holds only this project's tasks, so
   // compare the event's project_id with the displayed project's id instead.
   const shown = projects.find((p) => p.slug === graphSlug);
-  if (shown && ev.project_id !== shown.id) return;
+  // A task there can wait on one in another project, so closings and deletions count anywhere.
+  if (shown && ev.project_id !== shown.id && ev.kind !== "task.status" && ev.kind !== "task.deleted") return;
   // Coalesce a burst into one refetch without letting a steady stream postpone it.
   if (graphRefreshTimer) return;
   graphRefreshTimer = setTimeout(() => {

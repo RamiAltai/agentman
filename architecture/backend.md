@@ -29,6 +29,7 @@ GET   /api/tasks/{id}               handleGetTask           (task + comments + r
 PATCH /api/tasks/{id}               handlePatchTask         {status?,assignee?,title?,body?,priority?,meta?}  (hard-blocked if open prereqs + doing/done target; meta upsert — empty value removes the key; meta-only patch doesn't bump updated_at)
 POST  /api/tasks/next               handleNext              {project?,category?,assignee?,meta_key?} atomic pick+claim of the best ready task (todo, unassigned, no open prereqs, non-archived project AND category, carrying meta_key if given); 404 when none qualifies (or bad slug); malformed JSON body → 400 (empty body allowed)
 POST  /api/tasks/{id}/claim         handleClaim             (atomic; X-Agent = claimant; hard-blocked if open prereqs → 409 blocked; body {"steal_stale":"<dur>"} → StealStaleClaim stale takeover, 409 not_stale if still fresh; malformed JSON body → 400, empty body allowed)
+POST  /api/tasks/{id}/move          handleMoveTask          {project}  (same category only, else 400; caller needs mutation scope on both projects; archived target → 400; already there → 200, no event)
 POST  /api/tasks/{id}/comments      handleComment           {body}
 POST  /api/tasks/{id}/deps          handleAddDep            {depends_on: <id-or-ref>}  add prerequisite edge
 DELETE /api/tasks/{id}/deps/{depId} handleRemoveDep         remove prerequisite edge
@@ -116,9 +117,10 @@ slug-squat); a missing designated project leaves the gate open and the store 404
 stays inert). Every denial is logged (`denyScope`): `agentman: out_of_scope: actor=<id> scope=<scope>
 <METHOD> <PATH>` — **log-only, no event kind**. The check helpers and `narrowScope` take the
 `*http.Request` so the log line can carry actor/method/path; the checks run **outside** the store
-transaction, which is sound only because `task→project` and `project→category` are immutable (the
-`PatchTask`/`PatchProject` scope-note comments record that they must move in-tx if a move feature
-ever ships).
+transaction. `project→category` is immutable, but a task can move (ADR-034), so `publishTask`
+repeats the task check under `commitMu` — which a move also holds — right before the mutation.
+`handleGetTask` checks after its read for the same reason, and `redactDeps` hides the titles of
+linked tasks outside the caller's scope.
 
 `am db export`/`am db import`/`am db prune` have **no HTTP route** — they are CLI-only local-file
 operations. The `db` command is dispatched in `cmd/am/main.go` *before* the HTTP client is built

@@ -68,11 +68,12 @@ func cmdWait(c *Client, a Args) {
 		return
 	}
 	// Relevance gate: --done only re-checks on events for this task (its
-	// numeric id, resolved by the first check); --ready re-checks on any event
-	// in scope (already project-filtered).
+	// numeric id, resolved by the first check); --ready re-checks on any event.
 	relevant := func([]byte) bool { return true }
 	if waitDone {
 		taskID := t.ID
+		// Re-check by global id: a slug-ref stops naming this task if it moves.
+		id = strconv.FormatInt(taskID, 10)
 		relevant = func(data []byte) bool {
 			var e Event
 			return json.Unmarshal(data, &e) == nil && e.TaskID == taskID
@@ -81,18 +82,13 @@ func cmdWait(c *Client, a Args) {
 
 	for { // (re)connect loop; ctx deadline bounds everything
 		qs := url.Values{"since": {strconv.FormatInt(cursor, 10)}}
-		// Project-scope the stream only for --ready: under --done the watched
-		// task may live in a different project than AGENTMAN_PROJECT, and a
-		// scoped stream would drop its events (the waiter would never re-check).
-		// A category scope deliberately does NOT narrow the stream: /api/stream
-		// does take ?category= (Phase R, ADR-028), but it resolves the category's
-		// project set once at Subscribe, so a project created mid-wait would be
-		// dropped for the life of the connection. The unscoped stream just triggers
-		// the REST re-check, which IS category-scoped (the ADR-023 pattern: event
-		// payloads are never trusted as state).
-		if waitReady && project != "" {
-			qs.Set("project", project)
-		}
+		// The stream is never narrowed. Under --done the watched task may live in
+		// a different project than AGENTMAN_PROJECT. Under --ready -p, a task can
+		// become ready because a prerequisite closed in another project (a move
+		// keeps links, ADR-034). ?category= resolves the category's project set
+		// once at Subscribe, so a project created mid-wait would be dropped. The
+		// events only trigger the REST re-check, which IS scoped (the ADR-023
+		// pattern: event payloads are never trusted as state).
 		// Each connection lives at most waitRecheckEvery, and the condition is
 		// re-checked right after every (re)open. The stream is not lossless (the
 		// hub drops events for a full subscriber, concurrent broadcasts can

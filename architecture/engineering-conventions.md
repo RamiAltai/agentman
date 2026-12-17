@@ -31,10 +31,11 @@ convention is loose, it's called out.
   `--meta` is the first multi flag; it has no short alias.
 - Sentinel errors: `ErrNotFound`, `ErrConflict`, `ErrValidation`, `ErrProjectArchived` (→ HTTP 400 `project_archived`), `ErrCategoryArchived` (→ HTTP 400 `category_archived`), `ErrOutOfScope` (→ HTTP 403 `out_of_scope` → CLI exit 8), `ErrInvalidToken` (Phase S; message `unauthorized` → HTTP 401 `unauthorized` → CLI exit 9); typed `*ConflictError{Assignee}`; typed `*BlockedError{OpenPrereqs []int64}` (→ HTTP 409 `{"error":"blocked","open_prereqs":[…]}`); typed `*NotStaleError{Assignee}` (→ HTTP 409 `{"error":"not_stale","assignee":…}`).
 - Event kinds: dotted `noun.verb` strings — `task.created`, `task.claimed`, `task.reclaimed`,
-  `task.status`, `task.assign`, `task.patched`, `task.deleted`, `task.dep_added`,
+  `task.status`, `task.assign`, `task.patched`, `task.deleted`, `task.moved_out`, `task.moved_in`,
+  `task.dep_added`,
   `task.dep_removed`, `task.labeled`, `task.unlabeled`, `comment.added`, `comment.deleted`,
   `project.created`, `project.archived`, `project.unarchived`, `project.patched`,
-  `project.deleted`, `category.created`, `category.archived`, `category.unarchived` (21 total).
+  `project.deleted`, `category.created`, `category.archived`, `category.unarchived` (23 total).
 - Stable IDs: `newUID(prefix)` — prefix + 16 lowercase hex chars from `crypto/rand`; `amc_` for
   categories, `amp_` for projects, `tk_` for token ids. Immutable after creation; insert paths retry
   on a uid UNIQUE collision via `isUniqueErr`. The bearer-token plaintext is a separate primitive:
@@ -63,10 +64,10 @@ convention is loose, it's called out.
   (`POST /api/categories`, archive/unarchive).
 - **Denials are log-only.** `denyScope` logs `agentman: out_of_scope: actor=<id> scope=<scope>
   <METHOD> <PATH>` and returns `ErrOutOfScope`. **No `scope.denied` event kind** — never feed
-  denials into the SSE stream (noise + a partial-information leak). The event catalog stays at 21.
-- **Checks run outside the store tx**, sound only because `task→project` and `project→category` are
-  immutable; if a move feature ships, move the checks in-tx (see the `PatchTask`/`PatchProject`
-  scope-note comments).
+  denials into the SSE stream (noise + a partial-information leak). It is not in the event catalog.
+- **Task checks are repeated under `commitMu`.** They run outside the store tx and a task can change
+  project (`MoveTask`), so every mutation of an existing task goes through `publishTask`, never bare
+  `publish`. `project→category` is immutable (see the `PatchTask`/`PatchProject` scope notes).
 - **Proposals carve-out matches the (category, project) pair** (`isProposals`) — slugs are globally
   unique, so the pair check blocks a slug-squat; a missing project leaves the carve-out inert.
 

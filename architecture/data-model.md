@@ -17,7 +17,7 @@ lexically.
 | `categories` | The layer above projects (`instance → category → project → task`): `uid` stable id, `slug` unique lowercase, `name`, `archived_at` | `schema.sql`, `store.go Category` |
 | `projects` | Named boards (`slug` unique, `name`, `archived_at`, `category_id`, `uid` stable id, `vault_project_id`/`vault_path` binding) | `schema.sql`, `store.go Project` |
 | `tasks` | Tickets (status, priority, assignee, dual id) | `schema.sql`, `store.go Task` |
-| `task_deps` | Prerequisite edges between tasks (many-to-many, same-project only) | `schema.sql`, `store.go DepRef` |
+| `task_deps` | Prerequisite edges between tasks (many-to-many; created same-project only) | `schema.sql`, `store.go DepRef` |
 | `task_labels` | Free-form tags on tasks (many-to-many, label text stored inline — no catalog) | `schema.sql`, `store.go Task.Labels` |
 | `task_meta` | Free-form `key → value` pairs on tasks (values opaque; key PRESENCE is the filterable unit; no catalog) | `schema.sql`, `store.go Task.Meta` |
 | `tokens` | Scope-bound bearer credentials (Phase S): stores only the **sha256 hash** of each token, never the plaintext | `schema.sql`, `store.go Token` |
@@ -51,7 +51,9 @@ lexically.
 - **`task_deps.(task_id, depends_on_id)`** — composite PK on the pair. Both columns are FKs to
   `tasks.id` with `ON DELETE CASCADE`, so removing a task automatically removes all edges in both
   directions. A reverse index `idx_task_deps_prereq(depends_on_id)` supports the "blocks" query.
-  Dependencies are **same-project only** (validated in `AddDep`; cross-project attempt → 400).
+  Dependencies are **created same-project only** (validated in `AddDep`; cross-project attempt →
+  400). Moving a task keeps its edges, so one can end up between two projects of a category; it
+  gates `doing`/`done`/claim as usual, and the per-project graph does not draw it.
   Cycle detection uses a recursive CTE (`wouldCycle`) so transitive cycles are caught.
 - **`task_labels.(task_id, label)`** — composite PK; `task_id` is an FK to `tasks.id` with
   `ON DELETE CASCADE`. The label TEXT is stored inline (no separate labels catalog — a label
@@ -110,13 +112,15 @@ lexically.
 - **`events.id`** — monotonic (`AUTOINCREMENT`, so it stays monotonic across `am db prune`,
   even `--keep 0`); doubles as the `?since=` cursor and the SSE `Last-Event-ID`.
 - **`events.kind`** — one of `task.created | task.claimed | task.reclaimed | task.status |
-  task.assign | task.patched | task.deleted | task.dep_added | task.dep_removed | task.labeled |
+  task.assign | task.patched | task.deleted | task.moved_out | task.moved_in | task.dep_added | task.dep_removed | task.labeled |
   task.unlabeled | comment.added | comment.deleted | project.created | project.archived |
   project.unarchived | project.patched | project.deleted | category.created | category.archived |
   category.unarchived`. The authoritative catalog is the `kind` column comment in `schema.sql` and
   the `insertEvent` call sites in `store.go`; keep this list in step with them. `task.reclaimed` is
   emitted by a stale-claim
   takeover and its data names the previous assignee and the `stale_for` window;
+  a move records `task.moved_out` under the old project and `task.moved_in` under the new one, both
+  with `{"from","to"}` slugs and `ref: [old,new]` (plus `title: [old,new]` when the board prefix was dropped);
   `task.labeled`/`task.unlabeled` carry `{"label": l}`; `project.patched` carries a compact
   delta like task patches (e.g. `{"slug":["old","new"]}`); the `category.*` kinds carry `{slug}`
   and have a **NULL `project_id`** — they reach unscoped SSE subscribers (a `?project=`- or

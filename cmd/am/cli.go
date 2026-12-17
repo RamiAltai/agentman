@@ -457,9 +457,14 @@ func cmdAssign(c *Client, a Args) {
 // immediately (exit 6); any other failure prints one stderr line per id and
 // CONTINUES; the final exit code is the FIRST failure's mapping (0 if none).
 func bulkPatch(c *Client, verb string, ids []string, patch map[string]any) {
+	bulkDo(c, verb, "PATCH", "", ids, patch)
+}
+
+// bulkDo sends one request per id to /api/tasks/<id><suffix>.
+func bulkDo(c *Client, verb, method, suffix string, ids []string, body map[string]any) {
 	firstFail := 0
 	for _, id := range ids {
-		st, data := c.do("PATCH", "/api/tasks/"+id, patch) // server down exits 6 inside do()
+		st, data := c.do(method, "/api/tasks/"+id+suffix, body) // server down exits 6 inside do()
 		if code := exitCodeFor(st); code != 0 {
 			fmt.Fprintf(os.Stderr, "%s: #%s %s\n", verb, id, apiErr(data, "error "+strconv.Itoa(st)))
 			if firstFail == 0 {
@@ -470,6 +475,15 @@ func bulkPatch(c *Client, verb string, ids []string, patch map[string]any) {
 	if firstFail != 0 {
 		osExit(firstFail)
 	}
+}
+
+// cmdMove moves tasks to another project. -p must be given: falling back to
+// AGENTMAN_PROJECT would move tasks to a board the caller never named.
+func cmdMove(c *Client, a Args) {
+	if len(a.pos) == 0 || a.flag("project") == "" {
+		usageErr("usage: am move <id...> -p <project>")
+	}
+	bulkDo(c, "move", "POST", "/move", a.pos, map[string]any{"project": a.flag("project")})
 }
 
 func cmdNote(c *Client, a Args) {
