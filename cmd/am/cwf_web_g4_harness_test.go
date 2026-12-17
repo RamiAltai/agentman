@@ -446,6 +446,55 @@ onEvent({ id: 3, kind: "task.created", task_id: 3, actor: "bob" });
 eq(feed.children[0].dataset.id, "3", "after reset a lower id is accepted");`)
 }
 
+// The prerequisite box searches every project on the server, finds a task by
+// number, leaves out what cannot be linked, and links the picked one.
+func TestCwfWebHarnessPrereqSearch(t *testing.T) {
+	cwfWebRunJS(t, `const { eq, assert } = H;
+projects = [{ id: 1, slug: "alpha" }, { id: 2, slug: "beta" }, { id: 3, slug: "hush", vault_path: "Work/Confidential/x" }];
+const task = (id, project, title) => ({ id, ref: id, project, title, status: "todo" });
+H.route = (path, opt) => {
+  if (opt && opt.method === "POST") return { status: 200, body: {} };
+  if (path.endsWith("q=many")) return { status: 200, body: Array.from({ length: 20 }, (_, i) => task(100 + i, "beta", "many")) };
+  if (path.includes("&q=")) return { status: 200, body: [task(1, "alpha", "box itself"), task(2, "beta", "box linked"), task(3, "beta", "box free"), task(4, "hush", "box secret"), task(5, "beta", "box too")].filter((c) => path.endsWith("q=box")).concat(path.includes("q=only") ? [task(6, "beta", "only one")] : []) };
+  if (path === "/api/tasks/77") return { status: 200, body: { ...task(77, "beta", "finished"), status: "done" } };
+  if (path === "/api/tasks/78") return { status: 404, body: { error: "not_found" } };
+};
+const open = (t) => { const [, sec] = renderTaskDeps(t); $("sheet").replaceChildren(sec);
+  return { box: sec.querySelector(".dep-add"), hits: () => sec.querySelectorAll(".dep-hit"), ids: () => sec.querySelectorAll(".dep-hit").map((b) => b.textContent.split(" ")[0]).join(), err: () => sec.querySelector(".ferr").textContent }; };
+const type = async (p, v) => { p.box.value = v; p.box.oninput(); H.runTimers(); await H.settle(); };
+const enter = async (p) => { p.box.onkeydown({ key: "Enter", preventDefault() {} }); await H.settle(); };
+const posts = () => H.fetchLog.filter((f) => f.path === "/api/tasks/1/deps").length;
+let p = open({ ...task(1, "alpha", "box itself"), depends_on: [task(2, "beta", "box linked")] });
+await type(p, "box");
+assert(H.fetchLog.some((f) => f.path.includes("q=box") && !f.path.includes("project=")), "search is not limited to the project");
+eq(p.ids(), "#3,#5", "itself, linked and confidential tasks are left out");
+await enter(p);
+eq(posts(), 0, "Enter with several matches links nothing");
+H.fire(p.hits()[1], "click"); await H.settle();
+eq(posts(), 1, "clicking a match links it");
+eq(p.box.value + p.ids(), "", "box and list cleared");
+await type(p, "#77");
+eq(p.ids(), "#77", "a number finds a task in any status");
+await enter(p);
+eq(posts(), 2, "Enter on a number links it");
+await type(p, "#78");
+eq(p.ids() + p.err(), "No task #78.", "an unknown number says so");
+await type(p, "many");
+eq(p.hits().length + p.err(), "20First 20 matches. Type more to narrow them.", "a cut-off list says so");
+// A list that no longer answers what is typed is never used by Enter.
+await type(p, "only"); eq(p.ids(), "#6", "one match");
+p.box.value = "only other"; p.box.oninput(); p.box.onkeydown({ key: "Enter", preventDefault() {} });
+eq(posts(), 2, "Enter before the new search answers links nothing");
+await H.settle();
+await type(p, "only"); await enter(p);
+eq(posts(), 3, "Enter links the only match");
+// Nothing outside a confidential project is offered from inside it.
+p = open({ ...task(1, "hush", "x"), depends_on: [] });
+await type(p, "box");
+eq(p.ids(), "#4", "a confidential task sees its own project only");
+`)
+}
+
 // FIND-0387: the edit-project form PATCHes only the changed fields, follows a
 // slug change in the selection and reports a conflict; slugify.
 func TestCwfWebHarnessEditProject(t *testing.T) {

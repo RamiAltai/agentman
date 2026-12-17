@@ -188,8 +188,10 @@ All built imperatively in `app.js` (no component framework):
     link to open that task), title, status text, and a **✕ remove** button
     (`DELETE /api/tasks/{id}/deps/{depId}`). Open prereqs get class `dep-open`; done ones get
     `dep-done`. If none, shows "None".
-  - **"Add prerequisite…"** — a `<select>` dropdown lazily populated with this project's tasks and the open ones of other projects, grouped
-    (excludes self and already-linked tasks). Selecting a candidate calls
+  - **"Add prerequisite…"** — a search box. Words find open tasks of every project by title or description on the
+    server (`?q=`, first 20, and it says when the list is cut); a number finds that task in any
+    project and status. Itself, linked tasks and those a confidential project rules out are left
+    out. Clicking a match, or Enter on a number or the only match, calls
     `POST /api/tasks/{id}/deps {depends_on: id}` and refreshes the modal; an inline error element
     shows the rejection message (e.g. "would create a dependency cycle").
   - **"Blocks"** — a read-only list of tasks that depend on this one (`t.blocks`); each row shows
