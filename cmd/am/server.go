@@ -397,9 +397,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddDep(w http.ResponseWriter, r *http.Request) {
-	// One check on the dependent task suffices: the store's same-project rule
-	// already forces the prereq into the same (in-scope) project, and
-	// publishTask repeats the check in case the task moved meanwhile.
+	// The caller must be able to change the dependent task and to read the
+	// prerequisite, which may be in another project. Both are checked under
+	// commitMu, so neither can move out of scope in between.
 	taskID, ok := s.mutableTask(w, r)
 	if !ok {
 		return
@@ -427,7 +427,16 @@ func (s *Server) handleAddDep(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) { return s.store.AddDep(taskID, depID, actorOf(r)) }); err != nil {
+	if err := s.publishTask(r, taskID, s.checkTaskMut, func() (*Event, error) {
+		sc, err := s.scopeOf(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkTaskRead(r, sc, depID); err != nil {
+			return nil, err
+		}
+		return s.store.AddDep(taskID, depID, actorOf(r))
+	}); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -546,10 +555,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.redactDeps(sc, t); err != nil {
-		writeErr(w, err)
-		return
-	}
+	s.redactDeps(sc, t)
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -1216,26 +1222,16 @@ func (s *Server) checkTaskRead(r *http.Request, sc Scope, taskID int64) error {
 	return denyScope(r, sc)
 }
 
-// redactDeps hides the titles of linked tasks the caller could not read
-// itself. A move can leave a link between two projects; the id, project and
-// status stay visible, because they explain why a task is blocked. Moves stay
-// within a category, so t's category is also that of every linked task.
-func (s *Server) redactDeps(sc Scope, t *Task) error {
-	if sc.IsZero() {
-		return nil
-	}
-	cat, err := s.store.projectCategory(t.Project)
-	if err != nil {
-		return err
-	}
+// redactDeps reduces linked tasks the caller could not read itself to their id
+// and status, which is enough to explain why a task is blocked.
+func (s *Server) redactDeps(sc Scope, t *Task) {
 	for _, refs := range [][]DepRef{t.DependsOn, t.Blocks} {
-		for i := range refs {
-			if !scopeAllows(sc, cat, refs[i].Project) && !s.isProposalsPair(cat, refs[i].Project) {
-				refs[i].Title = "(outside your scope)"
+		for i, d := range refs {
+			if !scopeAllows(sc, d.Category, d.Project) && !s.isProposalsPair(d.Category, d.Project) {
+				refs[i] = DepRef{ID: d.ID, Status: d.Status}
 			}
 		}
 	}
-	return nil
 }
 
 // checkComment allows commenting in scope, plus the carve-out: a scoped agent
@@ -1441,6 +1437,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "validation"})
 	case errors.Is(err, ErrProjectArchived):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project_archived"})
+	case errors.Is(err, ErrConfidentialLink):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "confidential_link"})
 	case errors.Is(err, ErrCategoryArchived):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "category_archived"})
 	case errors.Is(err, ErrConflict):

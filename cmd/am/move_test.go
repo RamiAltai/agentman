@@ -189,7 +189,7 @@ func TestMoveScopes(t *testing.T) {
 		}
 		return tk.DependsOn[0].Title + "|" + tk.Blocks[0].Title
 	}
-	if got := read("work/new"); strings.Contains(got, "secret") {
+	if got := read("work/new"); got != "|" {
 		t.Errorf("a project scope sees linked titles: %q", got)
 	}
 	if got := read("work"); strings.Count(got, "secret") != 2 {

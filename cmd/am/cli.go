@@ -262,6 +262,15 @@ func cmdLs(c *Client, a Args) {
 	}
 }
 
+// depLabel names a linked task: "sca-12 (#1190)", or only "#1190" when it is
+// outside the caller's scope.
+func depLabel(d DepRef) string {
+	if d.Project == "" {
+		return fmt.Sprintf("#%d", d.ID)
+	}
+	return fmt.Sprintf("%s-%d (#%d)", d.Project, d.Ref, d.ID)
+}
+
 func cmdShow(c *Client, a Args) {
 	id := needID(a, "show")
 	data := c.doOrFail("GET", "/api/tasks/"+id, nil)
@@ -295,14 +304,14 @@ func cmdShow(c *Client, a Args) {
 	if len(t.DependsOn) > 0 {
 		parts := make([]string, len(t.DependsOn))
 		for i, d := range t.DependsOn {
-			parts[i] = fmt.Sprintf("%s-%d %s", d.Project, d.Ref, d.Status)
+			parts[i] = depLabel(d) + " " + d.Status
 		}
 		fmt.Println("depends on: " + strings.Join(parts, " · "))
 	}
 	if len(t.Blocks) > 0 {
 		parts := make([]string, len(t.Blocks))
 		for i, d := range t.Blocks {
-			parts[i] = fmt.Sprintf("%s-%d", d.Project, d.Ref)
+			parts[i] = depLabel(d)
 		}
 		fmt.Println("blocks: " + strings.Join(parts, " · "))
 	}

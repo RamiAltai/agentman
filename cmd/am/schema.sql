@@ -60,8 +60,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
 -- (priority, id) order instead of sorting the backlog.
 CREATE INDEX IF NOT EXISTS idx_tasks_next ON tasks(priority, id) WHERE status='todo' AND assignee IS NULL;
 
--- task_deps: prerequisite edges between tasks (many-to-many). Created within one
--- project only; moving a task can leave an edge between two projects.
+-- task_deps: prerequisite edges between tasks (many-to-many), also across projects
+-- (never to or from a confidential one, see checkLinkable).
 -- Both FKs cascade on delete so removing a task cleans up its edges automatically.
 CREATE TABLE IF NOT EXISTS task_deps (
   task_id       INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,  -- dependent

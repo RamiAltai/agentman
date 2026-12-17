@@ -17,7 +17,7 @@ lexically.
 | `categories` | The layer above projects (`instance → category → project → task`): `uid` stable id, `slug` unique lowercase, `name`, `archived_at` | `schema.sql`, `store.go Category` |
 | `projects` | Named boards (`slug` unique, `name`, `archived_at`, `category_id`, `uid` stable id, `vault_project_id`/`vault_path` binding) | `schema.sql`, `store.go Project` |
 | `tasks` | Tickets (status, priority, assignee, dual id) | `schema.sql`, `store.go Task` |
-| `task_deps` | Prerequisite edges between tasks (many-to-many; created same-project only) | `schema.sql`, `store.go DepRef` |
+| `task_deps` | Prerequisite edges between tasks (many-to-many, also across projects) | `schema.sql`, `store.go DepRef` |
 | `task_labels` | Free-form tags on tasks (many-to-many, label text stored inline — no catalog) | `schema.sql`, `store.go Task.Labels` |
 | `task_meta` | Free-form `key → value` pairs on tasks (values opaque; key PRESENCE is the filterable unit; no catalog) | `schema.sql`, `store.go Task.Meta` |
 | `tokens` | Scope-bound bearer credentials (Phase S): stores only the **sha256 hash** of each token, never the plaintext | `schema.sql`, `store.go Token` |
@@ -51,9 +51,11 @@ lexically.
 - **`task_deps.(task_id, depends_on_id)`** — composite PK on the pair. Both columns are FKs to
   `tasks.id` with `ON DELETE CASCADE`, so removing a task automatically removes all edges in both
   directions. A reverse index `idx_task_deps_prereq(depends_on_id)` supports the "blocks" query.
-  Dependencies are **created same-project only** (validated in `AddDep`; cross-project attempt →
-  400). Moving a task keeps its edges, so one can end up between two projects of a category; it
-  gates `doing`/`done`/claim as usual, and the per-project graph does not draw it.
+  An edge may link two projects (ADR-035) and gates `doing`/`done`/claim as usual, also while the
+  prerequisite's project is archived. `checkLinkable` keeps **confidential** projects (a
+  `vault_path` with a `confidential` directory) unlinked: in `AddDep`, in `MoveTask`, and in
+  `PatchProject` when the path changes. The per-project graph counts edges to other projects but
+  does not draw them.
   Cycle detection uses a recursive CTE (`wouldCycle`) so transitive cycles are caught.
 - **`task_labels.(task_id, label)`** — composite PK; `task_id` is an FK to `tasks.id` with
   `ON DELETE CASCADE`. The label TEXT is stored inline (no separate labels catalog — a label
@@ -189,7 +191,7 @@ pruned prefix — anything that replays or backfills from events must tolerate m
 
 - **Create:** categories/projects/tasks/comments via API; each mutation also appends one `events` row in the
   same transaction. Dependency edges are created via `POST /api/tasks/{id}/deps` (`AddDep`), which
-  validates same-project + no-cycle and emits a `task.dep_added` event. Removing an edge uses
+  validates linkable projects + no cycle and emits a `task.dep_added` event. Removing an edge uses
   `DELETE /api/tasks/{id}/deps/{depId}` (`RemoveDep`), emitting `task.dep_removed`. Edges cascade
   on task delete (both directions). Labels are attached via `POST /api/tasks/{id}/labels`
   (`AddLabel`, emits `task.labeled`) and removed via `DELETE /api/tasks/{id}/labels/{label}`

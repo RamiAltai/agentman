@@ -1158,24 +1158,6 @@ func TestAddDepSelfRejected(t *testing.T) {
 	cwfStoreAssertUnchanged(t, st, snap, "rejected self-dep")
 }
 
-func TestAddDepCrossProjectRejected(t *testing.T) {
-	st := openTestStore(t)
-	if _, _, err := st.CreateProject("proj1", "P1", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.CreateProject("proj2", "P2", ""); err != nil {
-		t.Fatal(err)
-	}
-	ta, _, _ := st.CreateTask(CreateTaskInput{Project: "proj1", Title: "A"})
-	tb, _, _ := st.CreateTask(CreateTaskInput{Project: "proj2", Title: "B"})
-	snap := cwfStoreSnapshot(t, st)
-	_, err := st.AddDep(ta.ID, tb.ID, "alice")
-	if !errors.Is(err, ErrValidation) {
-		t.Fatalf("cross-project dep err = %v, want ErrValidation", err)
-	}
-	cwfStoreAssertUnchanged(t, st, snap, "rejected cross-project dep")
-}
-
 func TestAddDepCycleRejected(t *testing.T) {
 	st, t1, t2, t3 := cwfStoreWebTasks(t)
 	// t2 depends on t1

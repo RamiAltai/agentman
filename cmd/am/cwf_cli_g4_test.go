@@ -181,13 +181,13 @@ func TestCwfCliDepShowAndBlockedClaim(t *testing.T) {
 
 	b := cwfCliGetTask(t, ts, bID)
 	out := captureStdout(t, func() { cmdShow(c, parse([]string{aID})) })
-	for _, want := range []string{"main\nthe body\n", "labels: bug\n", fmt.Sprintf("depends on: dp-%d todo · ", b.Ref)} {
+	for _, want := range []string{"main\nthe body\n", "labels: bug\n", fmt.Sprintf("depends on: dp-%d (#%s) todo · ", b.Ref, bID)} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("show #%s missing %q:\n%s", aID, want, out)
 		}
 	}
 	out = captureStdout(t, func() { cmdShow(c, parse([]string{bID})) })
-	if !strings.Contains(out, fmt.Sprintf("blocks: dp-%d\n", a.Ref)) {
+	if !strings.Contains(out, fmt.Sprintf("blocks: dp-%d (#%s)\n", a.Ref, aID)) {
 		t.Fatalf("show #%s missing blocks line:\n%s", bID, out)
 	}
 

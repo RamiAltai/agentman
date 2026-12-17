@@ -31,7 +31,7 @@ POST  /api/tasks/next               handleNext              {project?,category?,
 POST  /api/tasks/{id}/claim         handleClaim             (atomic; X-Agent = claimant; hard-blocked if open prereqs → 409 blocked; body {"steal_stale":"<dur>"} → StealStaleClaim stale takeover, 409 not_stale if still fresh; malformed JSON body → 400, empty body allowed)
 POST  /api/tasks/{id}/move          handleMoveTask          {project}  (same category only, else 400; caller needs mutation scope on both projects; archived target → 400; already there → 200, no event)
 POST  /api/tasks/{id}/comments      handleComment           {body}
-POST  /api/tasks/{id}/deps          handleAddDep            {depends_on: <id-or-ref>}  add prerequisite edge
+POST  /api/tasks/{id}/deps          handleAddDep            {depends_on: <id-or-ref>}  add prerequisite edge (caller: mutation scope on the task, read scope on the prerequisite; confidential project ↔ other project → 400 `confidential_link`)
 DELETE /api/tasks/{id}/deps/{depId} handleRemoveDep         remove prerequisite edge
 POST  /api/tasks/{id}/labels        handleAddLabel          {label}  attach a label (idempotent; normalized)
 DELETE /api/tasks/{id}/labels/{label} handleRemoveLabel     detach a label (idempotent no-op if absent)
@@ -76,7 +76,7 @@ picture:
 - **Task mutations** — `checkTaskMut` (the task must be in scope): `POST …/claim` (covers
   `steal_stale` too), `PATCH /api/tasks/{id}` (covers each id of a bulk `am status`/`am assign`),
   `DELETE /api/tasks/{id}`, `DELETE …/comments/{cid}`, `POST/DELETE …/deps[/…]` (checked on the
-  *dependent* task only — the store's same-project dep rule covers the prereq), `POST/DELETE
+  *dependent* task; adding one also needs read scope on the prereq), `POST/DELETE
   …/labels[/…]`.
 - **`POST /api/tasks`** — `checkCreate`: target project in scope **or** the proposals project; for a
   project-scoped agent anything ≠ its project is 403 (no existence check); for a category-scoped
@@ -119,8 +119,8 @@ stays inert). Every denial is logged (`denyScope`): `agentman: out_of_scope: act
 `*http.Request` so the log line can carry actor/method/path; the checks run **outside** the store
 transaction. `project→category` is immutable, but a task can move (ADR-034), so `publishTask`
 repeats the task check under `commitMu` — which a move also holds — right before the mutation.
-`handleGetTask` checks after its read for the same reason, and `redactDeps` hides the titles of
-linked tasks outside the caller's scope.
+`handleGetTask` checks after its read for the same reason, and `redactDeps` reduces linked tasks
+outside the caller's scope to their id and status.
 
 `am db export`/`am db import`/`am db prune` have **no HTTP route** — they are CLI-only local-file
 operations. The `db` command is dispatched in `cmd/am/main.go` *before* the HTTP client is built
@@ -196,7 +196,7 @@ filter; with a category scope but no project scope, `ListTasks` still hides arch
 but keeps the (possibly archived) category itself inspectable — same rule as the explicit-project
 case.
 
-`AddDep(taskID, dependsOnID, actor)` validates same-project membership, rejects self-deps, and
+`AddDep(taskID, dependsOnID, actor)` refuses a link between a confidential project and another one (`checkLinkable`), rejects self-deps, and
 runs a recursive CTE (`wouldCycle`) to reject transitive cycles before inserting into `task_deps`.
 Duplicate edges are idempotent (returns `nil, nil`). `RemoveDep` is also idempotent (no-op if the
 edge does not exist). `ProjectGraph(slug)` is **read-only** (no events, no writes): it calls

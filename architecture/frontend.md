@@ -188,7 +188,7 @@ All built imperatively in `app.js` (no component framework):
     link to open that task), title, status text, and a **✕ remove** button
     (`DELETE /api/tasks/{id}/deps/{depId}`). Open prereqs get class `dep-open`; done ones get
     `dep-done`. If none, shows "None".
-  - **"Add prerequisite…"** — a `<select>` dropdown lazily populated with same-project tasks
+  - **"Add prerequisite…"** — a `<select>` dropdown lazily populated with this project's tasks and the open ones of other projects, grouped
     (excludes self and already-linked tasks). Selecting a candidate calls
     `POST /api/tasks/{id}/deps {depends_on: id}` and refreshes the modal; an inline error element
     shows the rejection message (e.g. "would create a dependency cycle").
@@ -306,10 +306,11 @@ re-fetches and re-renders (`onEvent`). The graph overlay uses its own debounced 
   and feed calls: a single selected project always wins (`?project=`); otherwise a
   **category view** scopes to its category (`?category=<activeCategory>`); the `#/all` view and the
   overview's global feed are unscoped. `qstr()` and `loadOlderActivity` both apply it.
-- **SSE** — `connect()` opens `EventSource('/api/stream?since=<cursor>')`, with
-  `&category=<slug>` on a category board. With one project selected it is **not** narrowed: a card
-  there can wait on a task in another project (ADR-034), so `onEvent` reloads the board for such
-  events but keeps them out of the project's feed. The stream is **re-opened on every view change** (`applyView` calls
+- **SSE** — `connect()` opens `EventSource('/api/stream?since=<cursor>')`, and is
+  never narrowed: a card on screen can wait on a task in any other project (ADR-035). `inView`
+  decides which events enter the feed; the others only reload the board. An event of a project the
+  rail does not list makes a category board reload its feed. The feed's `last_id` is the log's end,
+  also when the feed is filtered, so opening a board does not replay other projects' history. The stream is **re-opened on every view change** (`applyView` calls
   `connect()` after loading), so the live scope always matches the view. `onmessage` → `onEvent`;
   a `reset` event (the server's answer to a cursor past the log's end) sets `cursor = 0` and
   reloads over REST (`resyncNow()`);

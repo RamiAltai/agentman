@@ -58,6 +58,7 @@ let feedCap = 200;           // #feedList row cap; each "Load older" page raises
                              // so live events don't pop rows the user just loaded
 let loadOlderBtn = null;     // reference to the "Load older" button element
 let boardSeq = 0, feedSeq = 0; // request generations: a load whose response is no longer the latest is dropped
+let openLinks = new Set();   // ids linked to the task in the open modal, in any project
 let depCandidates = null;    // {project, list: Promise<task[]>}: the prerequisite picker's tasks, reused across modal refreshes
 const coalesceTimers = {};   // key -> pending timer (see coalesce)
 
@@ -1050,10 +1051,16 @@ function renderModal(t) {
 // depRef is a dependency's project-ref link; activating it opens that task.
 function depRef(dep) {
   const open = (e) => { e.stopPropagation(); openTask(dep.id); };
-  return el("span", { class: "dep-ref", role: "link", tabindex: "0", onclick: open, onkeydown: onActivate(open) }, dep.project + "-" + dep.ref);
+  return el("span", { class: "dep-ref", role: "link", tabindex: "0", onclick: open, onkeydown: onActivate(open) }, "#" + dep.id + " " + dep.project);
+}
+
+// isConfidential mirrors confidentialPath in store.go.
+function isConfidential(p) {
+  return ("/" + (p.vault_path || "").toLowerCase() + "/").includes("/confidential/");
 }
 
 function renderTaskDeps(t) {
+  openLinks = new Set([...(t.depends_on || []), ...(t.blocks || [])].map((d) => d.id));
   const depsSection = el("div", { class: "deps-section" });
 
   // "Depends on" chips
@@ -1087,10 +1094,20 @@ function renderTaskDeps(t) {
   const addDepErr = el("div", { class: "ferr" });
   const depSel = el("select", { "aria-label": "Add prerequisite" });
   depSel.append(el("option", { value: "" }, "Add prerequisite…"));
-  // Fetch same-project candidates once per project (reconcileModal drops the cache
-  // when the list changes), not on every live refresh; populate when ready.
+  // Fetch candidates once per project (reconcileModal drops the cache when the
+  // list changes), not on every live refresh; populate when ready. This project's
+  // tasks come first, then the open ones of every other project. Past the API's
+  // 500 rows a task is missing here; `am dep add` still links it.
   if (!depCandidates || depCandidates.project !== t.project) {
-    depCandidates = { project: t.project, list: api("GET", "/api/tasks?project=" + encodeURIComponent(t.project) + "&limit=500") };
+    depCandidates = { project: t.project, list: Promise.all([
+      api("GET", "/api/tasks?project=" + encodeURIComponent(t.project) + "&limit=500"),
+      // Without the other projects' tasks the picker still works for this one.
+      api("GET", "/api/tasks?status=todo,doing,blocked&limit=500").catch(() => []),
+    ]).then(([own, open]) => {
+      const secret = new Set(projects.filter(isConfidential).map((p) => p.slug));
+      if (secret.has(t.project)) return own; // the server refuses links out of it, and into others
+      return own.concat(open.filter((c) => c.project !== t.project && !secret.has(c.project)));
+    }) };
   }
   const want = depCandidates;
   (async () => {
@@ -1098,10 +1115,13 @@ function renderTaskDeps(t) {
       const candidates = await want.list;
       const existingIds = new Set(prereqs.map((d) => d.id));
       existingIds.add(t.id); // exclude self
+      const groups = new Map(); // project slug -> optgroup, in list order
       for (const cand of candidates) {
         if (existingIds.has(cand.id)) continue;
-        depSel.append(el("option", { value: String(cand.id) }, cand.project + "-" + cand.ref + " " + cand.title));
+        if (!groups.has(cand.project)) groups.set(cand.project, el("optgroup", { label: cand.project }));
+        groups.get(cand.project).append(el("option", { value: String(cand.id) }, "#" + cand.id + " " + cand.title));
       }
+      depSel.append(...groups.values());
     } catch (e) { if (depCandidates === want) depCandidates = null; } // retry on the next render
   })();
   depSel.onchange = async () => {
@@ -1112,7 +1132,7 @@ function renderTaskDeps(t) {
     try {
       await api("POST", "/api/tasks/" + t.id + "/deps", { depends_on: Number(val) });
     } catch (e) {
-      addDepErr.textContent = e.message;
+      addDepErr.textContent = e.message === "confidential_link" ? "A confidential project can't be linked to another project." : e.message;
     }
   };
   depsPrereqDiv.append(el("div", { class: "dep-add-row" }, depSel, addDepErr));
@@ -1599,6 +1619,7 @@ function openEditProject(p) {
         openManage();
       } catch (e) {
         err.textContent = e.message === "conflict" ? "slug “" + ns + "” is taken"
+          : e.message === "confidential_link" ? "remove this project's links to other projects first"
           : e.message === "validation" ? "check name/slug (no spaces or /)"
           : e.message;
       }
@@ -1652,18 +1673,23 @@ function reconcileFailed() {
   resyncDelay = Math.min(resyncDelay * 2, 10000);
 }
 
-// shownProject is the one selected project, or undefined when several are in view.
-function shownProject() {
-  return selected.size === 1 ? projects.find((p) => selected.has(p.slug)) : undefined;
+// inView reports whether an event belongs to the board on screen: the selected
+// project, else the category. project.created shows everywhere; other events
+// without a project (category.*) only on the unfiltered views.
+function inView(ev) {
+  if (ev.kind === "project.created") return true;
+  const one = selected.size === 1 && projects.find((p) => selected.has(p.slug));
+  if (!one && view !== "category") return true;
+  if (!ev.project_id) return !ev.kind.startsWith("category.");
+  return one ? ev.project_id === one.id : projectsInView().some((p) => p.id === ev.project_id);
 }
 
 function connect() {
   if (es) es.close();
   setStatus("connecting…", "");
-  // Not narrowed to a selected project: a card there can be waiting on a task in
-  // another project. onEvent keeps such events out of the project's feed.
-  const scope = viewParams();
-  es = new EventSource("/api/stream" + (scope.project ? "?since=" + cursor : qstr({ since: cursor })));
+  // Not narrowed to the view: a card on screen can be waiting on a task in any
+  // other project. onEvent keeps such events out of the view's feed.
+  es = new EventSource("/api/stream?since=" + cursor);
   es.onopen = () => {
     backoff = 1000;
     setStatus("live", "ok");
@@ -1695,15 +1721,16 @@ function onEvent(ev) {
   graphMaybeRefresh(ev);
   if (ev.id <= cursor) return; // dedupe replay overlap
   cursor = ev.id;
-  const shown = shownProject();
-  // Category events carry no project_id; project.created shows everywhere.
-  const elsewhere = !!shown && ev.kind !== "project.created" &&
-    (ev.project_id ? ev.project_id !== shown.id : ev.kind.startsWith("category."));
+  const elsewhere = !inView(ev);
   if (!elsewhere) {
     const fe = $("feedList").querySelector(".feed-empty");
     if (fe) fe.remove();
     $("feedList").prepend(feedItem(ev));
     trimFeed();
+  } else if (selected.size !== 1 && ev.project_id && !projects.some((p) => p.id === ev.project_id)) {
+    // A category board cannot place an event of a project it does not list
+    // (archived, or just created): let the server's filter decide.
+    coalesce("feed", () => loadFeed().catch(reconcileFailed), 250);
   }
   if (ev.kind === "project.created" || ev.kind === "project.unarchived" ||
       ev.kind === "category.archived" || ev.kind === "category.unarchived" ||
@@ -1756,16 +1783,19 @@ function onEvent(ev) {
 function reconcileModal(ev) {
   // The prerequisite picker lists project tasks by ref + title: drop the cache when that list changes.
   // (A title edit can ride on task.status/task.assign too, so check the data, not the kind.)
-  if (ev.kind === "task.created" || ev.kind === "task.deleted" ||
-      ev.kind === "task.moved_out" || ev.kind === "task.moved_in" || (ev.data || {}).title !== undefined) depCandidates = null;
+  if (ev.kind === "task.created" || ev.kind === "task.deleted" || ev.kind === "task.status" ||
+      ev.kind === "task.moved_out" || ev.kind === "task.moved_in" || ev.kind.startsWith("project.") || (ev.data || {}).title !== undefined) depCandidates = null;
   if (!openTaskId) return;
   if (ev.kind === "task.deleted") {
-    if (openTaskId === ev.task_id) closeModal();
+    if (openTaskId === ev.task_id) { closeModal(); return; }
+    if (openLinks.has(ev.task_id)) coalesce("modal", () => refreshModal(), 150);
     return;
   }
-  // Refresh if the modal shows the task, or the prereq being linked/unlinked.
+  // Refresh if the modal shows the task, the prereq being linked/unlinked, or a
+  // linked task whose status, title or project changed.
   const depId = ev.kind === "task.dep_added" || ev.kind === "task.dep_removed" ? (ev.data || {}).depends_on : null;
-  if (ev.task_id === openTaskId || depId === openTaskId) coalesce("modal", () => refreshModal(), 150);
+  const linkChanged = openLinks.has(ev.task_id) && /^task\.(status|patched|moved_)/.test(ev.kind);
+  if (ev.task_id === openTaskId || depId === openTaskId || linkChanged) coalesce("modal", () => refreshModal(), 150);
 }
 
 // refreshRailCounts re-fetches projects + categories (their open-counts) and

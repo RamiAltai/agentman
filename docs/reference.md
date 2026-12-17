@@ -57,7 +57,7 @@ live kanban board served at `http://127.0.0.1:8787`. Layout is a collapsible **l
   **Category** picker (defaulting to the category you're currently viewing, else `general`), so a
   project lands in the right category without the CLI.
 - **Dependencies:** the task modal has a **Dependencies** section — prerequisite chips with status
-  dots and ✕ remove buttons, an **"Add prerequisite…"** dropdown of same-project tasks, and a
+  dots and ✕ remove buttons, an **"Add prerequisite…"** dropdown (this project's tasks, then the open ones of other projects), and a
   read-only **Blocks** list. Cards show a **🔒 Blocked** tag with unfinished prerequisites or a
   **✓ Ready** tag when all are done. Starting/claiming a blocked task is rejected (409 naming the
   open prerequisites) and the dashboard reverts the change.
@@ -134,7 +134,7 @@ overrides the file. The board stores only the token's sha256 hash.
 | `am edit <id> [--title T] [--body B] [--priority N] [--meta k=v]...` | edit fields; `--meta` is repeatable and applies in one atomic edit — `--meta k=` (empty value) removes the key |
 | `am drop <id>` | release: unassign + → todo |
 | `am rm <id>` | hard-delete a task (permanent; cascades its comments + dep edges); exit 3 if not found |
-| `am dep add <id> <prereq> [prereq…]` | add one or more prerequisites (same project; rejects cycles) |
+| `am dep add <id> <prereq> [prereq…]` | add one or more prerequisites, from any project you can read (rejects cycles; a confidential project cannot be linked to another) |
 | `am dep rm <id> <prereq>` | remove a prerequisite edge |
 | `am label <id> [+l …] [-l …]` | with no args: print the task's labels; `+foo` (or bare `foo`) adds, `-bar` removes. Labels are lowercased, 1–50 chars of `a-z 0-9 . _ -` |
 | `am projects [--all]` · `am project new <slug> [name] -c <category>` | list (`--all` includes archived) / create projects — category required (`-c` or `AGENTMAN_CATEGORY`) |
